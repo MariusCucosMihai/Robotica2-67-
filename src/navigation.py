@@ -31,7 +31,7 @@ class FrontierNavigator:
         # Explore a directly observed open edge leading to an unvisited tile.
         for direction in preference:
             neighbor = self._neighbor(current_tile, direction)
-            if (self.maze_map.edge(current_tile, direction) == "open"
+            if (self.maze_map.edge(current_tile, direction) in ("open", "unknown")
                     and neighbor not in self.maze_map.visited):
                 return direction
 
@@ -39,7 +39,7 @@ class FrontierNavigator:
         # unexplored open exit, then take the first BFS step toward it.
         frontier = None
         for tile in previous:
-            if any(self.maze_map.edge(tile, direction) == "open"
+            if any(self.maze_map.edge(tile, direction) in ("open", "unknown")
                    and self._neighbor(tile, direction) not in self.maze_map.visited
                    for direction in DIRECTIONS):
                 frontier = tile
@@ -49,7 +49,7 @@ class FrontierNavigator:
         if frontier == current_tile:
             for direction in preference:
                 neighbor = self._neighbor(current_tile, direction)
-                if (self.maze_map.edge(current_tile, direction) == "open"
+                if (self.maze_map.edge(current_tile, direction) in ("open", "unknown")
                         and neighbor not in self.maze_map.visited):
                     return direction
             return None

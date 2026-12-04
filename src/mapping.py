@@ -44,7 +44,9 @@ class MazeMap:
     def set_edge(self, tile, direction, state):
         dx, dy = VECTORS[direction]
         neighbor = (tile[0] + dx, tile[1] + dy)
-        if self.edges[tile][direction] == "hole" and state != "hole":
+        # A confirmed hazard is monotonic.  Sensor noise after the robot
+        # backs away must not turn a wall or hole back into an open exit.
+        if self.edges[tile][direction] in ("hole", "wall") and state != self.edges[tile][direction]:
             return
         self.edges[tile][direction] = state
         self.edges[neighbor][OPPOSITE[direction]] = state
@@ -77,6 +79,22 @@ class MazeMap:
     def edge(self, tile, direction):
         return self.edges[tile][direction]
 
+    def snapshot(self, current_tile=None):
+        """Return JSON-safe state for the browser map viewer."""
+        tiles = set(self.visited) | set(self.terrain) | set(self.edges)
+        result = []
+        for x, y in sorted(tiles, key=lambda tile: (tile[1], tile[0])):
+            tile = (x, y)
+            result.append({
+                "x": x,
+                "y": y,
+                "terrain": self.terrain[tile],
+                "current": tile == current_tile,
+                "edges": dict(self.edges[tile]),
+                "visited": tile in self.visited,
+            })
+        return {"tiles": result, "current": list(current_tile) if current_tile else None}
+
     def render(self, current_tile):
         """Render visited tiles and their wall/open/unknown edges for debugging."""
         if not self.visited:
@@ -96,8 +114,8 @@ class MazeMap:
             for x in range(min_x, max_x + 1):
                 tile = (x, y)
                 north += "+" + edge_mark(self.edges[tile]["north"])
-                west = {"wall": "#", "open": " ", "unknown": "?"}[self.edges[tile]["west"]]
-                east = {"wall": "#", "open": " ", "unknown": "?"}[self.edges[tile]["east"]]
+                west = {"wall": "#", "hole": "H", "open": " ", "unknown": "?"}[self.edges[tile]["west"]]
+                east = {"wall": "#", "hole": "H", "open": " ", "unknown": "?"}[self.edges[tile]["east"]]
                 symbols = {
                     "start": "S", "floor": ".", "swamp": "W", "hole": "H",
                     "blue passage": "B", "purple passage": "P", "red passage": "R",

@@ -1,6 +1,13 @@
 """Observe, plan, turn, and move one tile at a time."""
 
-from config import DRIVE_SPEED, MOVE_TIMEOUT_S, TILE_SIZE_M, TURN_ANGLE_RAD, TURN_TIMEOUT_S, TURN_TOLERANCE_RAD
+import json
+from pathlib import Path
+
+from config import (CENTER_TOLERANCE_M, DRIVE_SPEED,
+                    FLOOR_SAMPLE_INTERVAL_S,
+                    MOVE_TIMEOUT_S, RETURN_SPEED,
+                    RETURN_TIMEOUT_S, TILE_SIZE_M, TURN_ANGLE_RAD,
+                    TURN_BRAKE_GAIN, TURN_TIMEOUT_S, TURN_TOLERANCE_RAD)
 from floor_detection import FloorSensor, classify_floor
 from localization import TilePose
 from mapping import MazeMap
@@ -18,23 +25,90 @@ class MazeController:
         self.pose = None
         self.maze = MazeMap()
         self.navigator = FrontierNavigator(self.maze)
+        self.last_floor_sample = None
+        self.map_path = Path.cwd() / "live_map.json"
+        self.debug_path = Path.cwd() / "motion_debug.jsonl"
+        self.last_debug_sample = None
+        try:
+            self.debug_path.write_text("", encoding="utf-8")
+        except OSError as error:
+            print("[debug] unable to reset %s: %s" % (self.debug_path, error))
+        self.last_centering_error = None
+        self.move_yaw = None
+
+    def _debug(self, event, readings=None, rgb=None, terrain=None,
+               distance=None, wheels=None, force=False):
+        """Append a compact motion/sensor sample for Webots diagnosis."""
+        now = self.hardware.time()
+        if not force and self.last_debug_sample is not None and now - self.last_debug_sample < 0.2:
+            return
+        self.last_debug_sample = now
+        position = self.hardware.position()
+        record = {
+            "time": round(now, 3),
+            "event": event,
+            "tile": list(self.pose.tile) if self.pose else None,
+            "heading": self.pose.heading if self.pose else None,
+            "gps": list(position) if position else None,
+            "yaw": self.hardware.yaw(),
+            "distance_from_tile_start": distance,
+            "readings": readings,
+            "rgb": list(rgb) if rgb else None,
+            "terrain": terrain,
+            "wheels": list(wheels) if wheels else None,
+        }
+        try:
+            with self.debug_path.open("a", encoding="utf-8") as stream:
+                stream.write(json.dumps(record, separators=(",", ":")) + "\n")
+        except OSError as error:
+            print("[debug] unable to write %s: %s" % (self.debug_path, error))
+
+    def _write_map(self):
+        """Publish an atomic snapshot consumed by src/map_viewer.py."""
+        temporary = self.map_path.with_suffix(".json.tmp")
+        try:
+            temporary.write_text(json.dumps(self.maze.snapshot(self.pose.tile if self.pose else None)),
+                                 encoding="utf-8")
+            temporary.replace(self.map_path)
+        except OSError as error:
+            print("[map] unable to write %s: %s" % (self.map_path, error))
+
+    def _floor_sample(self, force=False):
+        """Refresh and read the colour sensor at tile/event/0.2 s cadence."""
+        now = self.hardware.time()
+        if not force and self.last_floor_sample is not None:
+            if now - self.last_floor_sample < FLOOR_SAMPLE_INTERVAL_S:
+                return None, "unknown"
+        self.floor_sensor.refresh_camera_frames()
+        rgb = self.floor_sensor.read_rgb()
+        self.last_floor_sample = now
+        return rgb, classify_floor(rgb)
 
     def _turn(self, left):
         start_yaw = self.hardware.yaw()
         start_time = self.hardware.time()
+        self._debug("turn_start", force=True)
         if start_yaw is None:
             raise RuntimeError("IMU yaw unavailable; cannot safely turn by 90 degrees")
+        sign = 1.0 if left else -1.0
+        target_yaw = start_yaw + sign * TURN_ANGLE_RAD
+        remaining = TURN_ANGLE_RAD
         while self.hardware.step() != -1:
             yaw = self.hardware.yaw()
-            if yaw is not None and abs(angle_difference(yaw, start_yaw)) >= TURN_ANGLE_RAD - TURN_TOLERANCE_RAD:
-                self.hardware.stop()
-                self.pose.turned(left)
-                return True
+            if yaw is not None:
+                remaining = angle_difference(target_yaw, yaw)
+                if abs(remaining) <= TURN_TOLERANCE_RAD:
+                    self.hardware.stop()
+                    self._debug("turn_end", force=True)
+                    self.pose.turned(left)
+                    return True
             if self.hardware.time() - start_time > TURN_TIMEOUT_S:
                 self.hardware.stop()
                 print("[motion] 90-degree turn timed out; stopping exploration")
                 return False
-            self.hardware.turn_left() if left else self.hardware.turn_right()
+            speed = min(TURN_SPEED, max(0.35, abs(remaining) * TURN_BRAKE_GAIN))
+            self.hardware.set_wheels(-speed, speed) if left else self.hardware.set_wheels(speed, -speed)
+            self._debug("turning", wheels=((-speed, speed) if left else (speed, -speed)))
         return False
 
     def _face(self, direction):
@@ -59,37 +133,96 @@ class MazeController:
             self.floor_sensor.refresh_camera_frames()
         return readings
 
+    def _return_to_center(self, forward=False):
+        """Drive to the GPS center of the last safe tile after a hazard."""
+        # move_start is the centre recorded immediately before this attempt;
+        # using it avoids chasing a drifting GPS estimate from an older tile.
+        target = self.pose.move_start or self.pose.current_center
+        if target is None:
+            self.hardware.stop()
+            return False
+        start_time = self.hardware.time()
+        while self.hardware.step() != -1:
+            position = self.hardware.position()
+            if position is not None:
+                dx = position[0] - target[0]
+                dz = position[1] - target[1]
+                distance = (dx * dx + dz * dz) ** 0.5
+                if distance <= CENTER_TOLERANCE_M:
+                    self.hardware.stop()
+                    self.last_centering_error = distance
+                    print("[motion] returned to tile centre error=%.3f m" % distance)
+                    return True
+            if self.hardware.time() - start_time > RETURN_TIMEOUT_S:
+                self.hardware.stop()
+                print("[motion] return to safe tile centre timed out")
+                return False
+            speed = RETURN_SPEED if forward else -RETURN_SPEED
+            self.hardware.set_wheels(speed, speed)
+        self.hardware.stop()
+        return False
+
     def _move_one_tile(self):
         self.pose.begin_move(self.hardware.position())
         start_time = self.hardware.time()
+        left_tile_sampled = False
+        self._floor_sample(force=True)  # leaving the current tile
         while self.hardware.step() != -1:
             distance = self.pose.moved_distance(self.hardware.position())
-            if distance >= 0.995 * TILE_SIZE_M:
-                self.hardware.stop()
-                self.pose.advance_tile()
-                return True
             if self.hardware.time() - start_time > MOVE_TIMEOUT_S:
                 self.hardware.stop()
                 print("[motion] one-tile move timed out at %.3f m; stopping exploration" % distance)
                 return False
             # Abort if a front sensor detects a close wall while crossing.
             reading = self.sensors.read()
-            rgb = self.floor_sensor.read_rgb()
-            self.floor_sensor.refresh_camera_frames()
-            terrain = classify_floor(rgb)
-            if terrain == "hole":
+            rgb, terrain = self._floor_sample()
+            if rgb is not None and terrain != "swamp" and self.floor_sensor.is_hole(rgb):
                 self.hardware.stop()
                 self.maze.set_hole_ahead(self.pose.tile, self.pose.heading)
                 print("[hazard] black hole edge rgb=%s; stopped before tile %s" % (
                     rgb, self.maze.neighbor(self.pose.tile, self.pose.heading)))
+                # Turn around first, then drive forward to the recorded
+                # centre. This avoids the drifting reverse manoeuvre.
+                if self._turn(left=True) and self._turn(left=True):
+                    self._return_to_center(forward=True)
+                self._debug("hole_stop", readings=reading, rgb=rgb, terrain=terrain,
+                            distance=round(distance, 4), wheels=(0.0, 0.0), force=True)
+                # The pose is deliberately not advanced: the robot is still
+                # on the current safe tile.  True means the controller can
+                # continue exploring after replanning around this hole.
                 return True
             if reading["front"] is not None and reading["front"] <= 0.07:
                 self.hardware.stop()
                 print("[motion] unexpected close obstacle at %.3f m; stopped" % distance)
+                # This exit is no longer traversable.  Mark it before
+                # replanning, otherwise the frontier navigator retries it.
+                self.maze.set_edge(self.pose.tile, self.pose.heading, "wall")
+                self._return_to_center()
+                self._debug("obstacle_stop", readings=reading, rgb=rgb, terrain=terrain,
+                            distance=round(distance, 4), wheels=(0.0, 0.0), force=True)
                 settled = self._settled_readings()
                 if settled is not None:
                     self.maze.observe(self.pose.tile, self.pose.heading, settled)
                 return True
+            if distance >= 0.995 * TILE_SIZE_M:
+                self.hardware.stop()
+                self._floor_sample(force=True)  # arrived at the new tile
+                for _ in range(2):
+                    if self.hardware.step() == -1:
+                        return False
+                self.pose.advance_tile()
+                self.pose.register_center(self.hardware.position())
+                self._debug("tile_complete", readings=reading, rgb=rgb, terrain=terrain,
+                            distance=round(distance, 4), wheels=(0.0, 0.0), force=True)
+                self._write_map()
+                return True
+            if not left_tile_sampled and distance >= TILE_SIZE_M * 0.30:
+                self._floor_sample(force=True)  # clear event: definitely left tile
+                left_tile_sampled = True
+            self._debug("moving", readings=reading, rgb=rgb, terrain=terrain,
+                        distance=round(distance, 4), wheels=(DRIVE_SPEED, DRIVE_SPEED))
+            # Match the working repository controller: side sensors are used
+            # for map/navigation decisions, never to steer a tile crossing.
             self.hardware.set_wheels(DRIVE_SPEED, DRIVE_SPEED)
         return False
 
@@ -102,8 +235,25 @@ class MazeController:
         self.pose = TilePose(start)
         self.maze.visited.add(self.pose.tile)
         self.maze.set_terrain(self.pose.tile, "start")
+        self._write_map()
         print("[vision] enabled: %s" % self.floor_sensor.camera_summary())
         print("[start] tile=%s heading=%s" % (self.pose.tile, self.pose.heading))
+        # Calibrate the brightness reference while the robot is stationary on
+        # the known start tile before any movement or hazard checks.
+        calibration = []
+        for _ in range(5):
+            if self.hardware.step() == -1:
+                return
+            self.floor_sensor.refresh_camera_frames()
+            sample = self.floor_sensor.read_rgb()
+            if sample is not None:
+                calibration.append(sample)
+        if calibration:
+            self.floor_sensor.calibrate(tuple(
+                sum(sample[channel] for sample in calibration) // len(calibration)
+                for channel in range(3)))
+            print("[calibration] start rgb=%s brightness=%.1f" % (
+                calibration[-1], self.floor_sensor.floor_brightness))
 
         while self.hardware.step() != -1:
             readings = self._settled_readings()
@@ -111,8 +261,7 @@ class MazeController:
                 self.hardware.stop()
                 return
             self.maze.observe(self.pose.tile, self.pose.heading, readings)
-            rgb = self.floor_sensor.read_rgb()
-            terrain = classify_floor(rgb)
+            rgb, terrain = self._floor_sample(force=True)
             if self.pose.tile == (0, 0):
                 terrain = "start"
             elif terrain == "hole":
@@ -120,6 +269,7 @@ class MazeController:
             else:
                 self.maze.set_terrain(self.pose.tile, terrain)
             self.floor_sensor.refresh_camera_frames()
+            self._write_map()
             print("[observe] tile=%s heading=%s F/L/R/B=%s/%s/%s/%s exits=%s" % (
                 self.pose.tile, self.pose.heading, readings["front"], readings["left"],
                 readings["right"], readings["back"],
@@ -143,13 +293,13 @@ class MazeController:
                 self.hardware.stop()
                 return
             self.maze.observe(self.pose.tile, self.pose.heading, turn_readings)
-            turn_rgb = self.floor_sensor.read_rgb()
-            if classify_floor(turn_rgb) == "hole":
+            turn_rgb, turn_terrain = self._floor_sample(force=True)
+            if turn_terrain != "swamp" and self.floor_sensor.is_hole(turn_rgb):
                 self.maze.set_hole_ahead(self.pose.tile, self.pose.heading)
                 self.hardware.stop()
                 print("[hazard] black hole edge rgb=%s; direction blocked" % (turn_rgb,))
                 continue
-            if self.maze.edge(self.pose.tile, self.pose.heading) != "open":
+            if self.maze.edge(self.pose.tile, self.pose.heading) not in ("open", "unknown"):
                 self.hardware.stop()
                 continue
             print("[move] heading=%s for one tile" % self.pose.heading)

@@ -14,6 +14,7 @@ class TilePose:
         self.tile = (0, 0)
         self.heading_index = 0
         self.move_start = initial_gps_position
+        self.centers = {(0, 0): initial_gps_position}
 
     @property
     def heading(self):
@@ -30,6 +31,14 @@ class TilePose:
         if gps_position is None:
             raise RuntimeError("GPS position unavailable before tile movement")
         self.move_start = gps_position
+
+    @property
+    def current_center(self):
+        return self.centers.get(self.tile, self.move_start)
+
+    def register_center(self, gps_position):
+        if gps_position is not None:
+            self.centers[self.tile] = gps_position
 
     def moved_distance(self, gps_position):
         if self.move_start is None or gps_position is None:
