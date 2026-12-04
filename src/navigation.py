@@ -1,0 +1,69 @@
+"""Frontier selection on the observed tile graph; contains no wall following."""
+
+from collections import deque
+
+from config import EXIT_PRIORITY
+from localization import DIRECTIONS, VECTORS
+
+
+class FrontierNavigator:
+    def __init__(self, maze_map):
+        self.maze_map = maze_map
+
+    def _bfs(self, start):
+        queue = deque([start])
+        previous = {start: None}
+        while queue:
+            tile = queue.popleft()
+            for neighbor, _ in self.maze_map.open_neighbors(tile):
+                if neighbor in self.maze_map.visited and neighbor not in previous:
+                    previous[neighbor] = tile
+                    queue.append(neighbor)
+        return previous
+
+    def next_direction(self, current_tile, heading):
+        """Return an exit now, or the first backtrack step toward a frontier."""
+        previous = self._bfs(current_tile)
+        relative_offsets = {"front": 0, "right": 1, "back": 2, "left": -1}
+        preference = [DIRECTIONS[(DIRECTIONS.index(heading) + relative_offsets[relative]) % 4]
+                      for relative in EXIT_PRIORITY]
+
+        # Explore a directly observed open edge leading to an unvisited tile.
+        for direction in preference:
+            neighbor = self._neighbor(current_tile, direction)
+            if (self.maze_map.edge(current_tile, direction) == "open"
+                    and neighbor not in self.maze_map.visited):
+                return direction
+
+        # Otherwise find the closest previously visited tile with an
+        # unexplored open exit, then take the first BFS step toward it.
+        frontier = None
+        for tile in previous:
+            if any(self.maze_map.edge(tile, direction) == "open"
+                   and self._neighbor(tile, direction) not in self.maze_map.visited
+                   for direction in DIRECTIONS):
+                frontier = tile
+                break
+        if frontier is None:
+            return None
+        if frontier == current_tile:
+            for direction in preference:
+                neighbor = self._neighbor(current_tile, direction)
+                if (self.maze_map.edge(current_tile, direction) == "open"
+                        and neighbor not in self.maze_map.visited):
+                    return direction
+            return None
+
+        step = frontier
+        while previous[step] != current_tile:
+            step = previous[step]
+        for direction in DIRECTIONS:
+            if self._neighbor(current_tile, direction) == step:
+                return direction
+        return None
+
+    @staticmethod
+    def _neighbor(tile, direction):
+        dx, dy = VECTORS[direction]
+        return tile[0] + dx, tile[1] + dy
+

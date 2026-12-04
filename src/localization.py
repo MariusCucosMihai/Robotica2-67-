@@ -1,0 +1,47 @@
+"""Discrete tile pose plus GPS distance checks for one-tile movements."""
+
+from config import TILE_SIZE_M
+
+
+# Cardinal directions are in the map's local frame. Initial facing is north;
+# only relative turns are needed for exploration of an unknown maze.
+DIRECTIONS = ("north", "east", "south", "west")
+VECTORS = {"north": (0, 1), "east": (1, 0), "south": (0, -1), "west": (-1, 0)}
+
+
+class TilePose:
+    def __init__(self, initial_gps_position):
+        self.tile = (0, 0)
+        self.heading_index = 0
+        self.move_start = initial_gps_position
+
+    @property
+    def heading(self):
+        return DIRECTIONS[self.heading_index]
+
+    def relative_direction(self, relative):
+        offsets = {"front": 0, "right": 1, "back": 2, "left": -1}
+        return DIRECTIONS[(self.heading_index + offsets[relative]) % 4]
+
+    def turned(self, left):
+        self.heading_index = (self.heading_index + (-1 if left else 1)) % 4
+
+    def begin_move(self, gps_position):
+        if gps_position is None:
+            raise RuntimeError("GPS position unavailable before tile movement")
+        self.move_start = gps_position
+
+    def moved_distance(self, gps_position):
+        if self.move_start is None or gps_position is None:
+            return 0.0
+        dx = gps_position[0] - self.move_start[0]
+        dz = gps_position[1] - self.move_start[1]
+        return (dx * dx + dz * dz) ** 0.5
+
+    def movement_complete(self, gps_position):
+        return self.moved_distance(gps_position) >= TILE_SIZE_M
+
+    def advance_tile(self):
+        dx, dy = VECTORS[self.heading]
+        self.tile = (self.tile[0] + dx, self.tile[1] + dy)
+
