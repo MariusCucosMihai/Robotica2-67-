@@ -101,6 +101,41 @@ class MazeMap:
             })
         return {"tiles": result, "current": list(current_tile) if current_tile else None}
 
+    def submission_matrix(self):
+        """Build the official (4H+1)x(4W+1) quarter-tile map matrix."""
+        if not self.visited:
+            return [["5"]]
+        min_x = min(x for x, _ in self.visited)
+        max_x = max(x for x, _ in self.visited)
+        min_y = min(y for _, y in self.visited)
+        max_y = max(y for _, y in self.visited)
+        width, height = max_x - min_x + 1, max_y - min_y + 1
+        rows, cols = 4 * height + 1, 4 * width + 1
+        matrix = [["0" for _ in range(cols)] for _ in range(rows)]
+        for tile in self.visited:
+            x, y = tile
+            c, r = (x - min_x) * 4, (max_y - y) * 4
+            # A wall occupies the complete tile edge; open edges remain 0.
+            for direction, cells in {
+                "north": ((r, cc) for cc in range(c, c + 5)),
+                "south": ((r + 4, cc) for cc in range(c, c + 5)),
+                "west": ((rr, c) for rr in range(r, r + 5)),
+                "east": ((rr, c + 4) for rr in range(r, r + 5)),
+            }.items():
+                if self.edges[tile][direction] == "wall":
+                    for rr, cc in cells:
+                        matrix[rr][cc] = "1"
+            code = {"hole": "2", "swamp": "3", "checkpoint": "4",
+                    "start": "5", "obstacle": "x", "blue passage": "b",
+                    "yellow passage": "y", "green passage": "g",
+                    "purple passage": "p", "orange passage": "o",
+                    "red passage": "r", "contact tile": "k"}.get(self.terrain[tile])
+            if code:
+                for rr in (r + 1, r + 3):
+                    for cc in (c + 1, c + 3):
+                        matrix[rr][cc] = code
+        return matrix
+
     def render(self, current_tile):
         """Render visited tiles and their wall/open/unknown edges for debugging."""
         if not self.visited:

@@ -86,6 +86,21 @@ class MazeController:
         except OSError as error:
             print("[map] unable to write %s: %s" % (self.map_path, error))
 
+    def _submit_map(self):
+        """Send the official shape+CSV payload and map evaluation command."""
+        emitter = self.hardware.robot.getDevice("emitter")
+        if emitter is None:
+            print("[map] no emitter; saved internal map only")
+            return False
+        matrix = self.maze.submission_matrix()
+        import struct
+        payload = struct.pack("2i", len(matrix), len(matrix[0]))
+        payload += ",".join(value for row in matrix for value in row).encode("utf-8")
+        emitter.send(payload)
+        emitter.send(struct.pack("c", b"M"))
+        print("[map] submitted scoring matrix rows=%d cols=%d" % (len(matrix), len(matrix[0])))
+        return True
+
     def _floor_sample(self, force=False):
         """Refresh and read the colour sensor at tile/event/0.2 s cadence."""
         now = self.hardware.time()
@@ -119,7 +134,7 @@ class MazeController:
                 self.hardware.stop()
                 print("[motion] 90-degree turn timed out; stopping exploration")
                 return False
-            speed = min(TURN_SPEED, max(0.35, abs(remaining) * TURN_BRAKE_GAIN))
+            speed = min(TURN_SPEED, max(0.25, abs(remaining) * TURN_BRAKE_GAIN))
             self.hardware.set_wheels(-speed, speed) if left else self.hardware.set_wheels(speed, -speed)
             self._debug("turning", wheels=((-speed, speed) if left else (speed, -speed)))
         return False
@@ -128,13 +143,34 @@ class MazeController:
         offsets = ("north", "east", "south", "west")
         target = offsets.index(direction)
         delta = (target - self.pose.heading_index) % 4
-        if delta == 0:
-            return True
+        turned = True
         if delta == 3:
-            return self._turn(left=True)
-        if delta == 2:
-            return self._turn(left=True) and self._turn(left=True)
-        return self._turn(left=False)
+            turned = self._turn(left=True)
+        elif delta == 2:
+            turned = self._turn(left=True) and self._turn(left=True)
+        elif delta == 1:
+            turned = self._turn(left=False)
+        if not turned or self.north_yaw is None:
+            return False
+        target_yaw = self.north_yaw - target * TURN_ANGLE_RAD
+        start_time = self.hardware.time()
+        while self.hardware.step() != -1:
+            yaw = self.hardware.yaw()
+            if yaw is None:
+                self.hardware.stop()
+                return False
+            error = angle_difference(target_yaw, yaw)
+            if abs(error) <= TURN_TOLERANCE_RAD:
+                self.hardware.stop()
+                return True
+            if self.hardware.time() - start_time > 1.5:
+                self.hardware.stop()
+                print("[motion] cardinal alignment timeout error=%.4f" % error)
+                return False
+            speed = min(0.9, max(0.25, abs(error) * TURN_BRAKE_GAIN))
+            self.hardware.set_wheels(-speed, speed) if error > 0 else self.hardware.set_wheels(speed, -speed)
+        self.hardware.stop()
+        return False
 
     def _settled_readings(self, samples=4):
         """Let the distance sensors refresh at rest after a turn."""
@@ -147,33 +183,18 @@ class MazeController:
         return readings
 
     def _return_to_center(self, forward=False):
-        """Drive to the GPS center of the last safe tile after a hazard."""
-        # move_start is the centre recorded immediately before this attempt;
-        # using it avoids chasing a drifting GPS estimate from an older tile.
+        """Return to the absolute centre of the current safe tile."""
         target = self.pose.expected_center(self.pose.tile)
         if target is None:
             self.hardware.stop()
             return False
-        start_time = self.hardware.time()
-        while self.hardware.step() != -1:
-            position = self.hardware.position()
-            if position is not None:
-                dx = position[0] - target[0]
-                dz = position[1] - target[1]
-                distance = (dx * dx + dz * dz) ** 0.5
-                if distance <= CENTER_TOLERANCE_M:
-                    self.hardware.stop()
-                    self.last_centering_error = distance
-                    print("[motion] returned to tile centre error=%.3f m" % distance)
-                    return True
-            if self.hardware.time() - start_time > RETURN_TIMEOUT_S:
-                self.hardware.stop()
-                print("[motion] return to safe tile centre timed out")
-                return False
-            speed = RETURN_SPEED if forward else -RETURN_SPEED
-            self.hardware.set_wheels(speed, speed)
-        self.hardware.stop()
-        return False
+        centered = self._final_centering(target)
+        position = self.hardware.position()
+        error = math.hypot(position[0] - target[0], position[1] - target[1]) if position else None
+        self.last_centering_error = error
+        print("[motion] returned to tile centre error=%s status=%s" % (
+            None if error is None else round(error, 4), "ok" if centered else "failed"))
+        return centered
 
     def _final_centering(self, target):
         """Move the last few centimetres to an absolute GPS tile centre."""
@@ -214,16 +235,8 @@ class MazeController:
         origin = self.pose.expected_center(self.pose.tile)
         self.pose.begin_move(origin)
         wheel_start = self.hardware.wheel_positions()
-        heading_vectors = {
-            "north": (0.0, -TILE_SIZE_M),
-            "east": (TILE_SIZE_M, 0.0),
-            "south": (0.0, TILE_SIZE_M),
-            "west": (-TILE_SIZE_M, 0.0),
-        }
-        expected_target = None
-        if origin is not None:
-            offset = heading_vectors[self.pose.heading]
-            expected_target = (origin[0] + offset[0], origin[1] + offset[1])
+        next_tile = self.maze.neighbor(self.pose.tile, self.pose.heading)
+        expected_target = self.pose.expected_center(next_tile)
         print("[move-start] tile=%s heading=%s gps=%s target=%s wheels=%s yaw=%.4f" % (
             self.pose.tile, self.pose.heading, origin, expected_target,
             wheel_start, self.hardware.yaw() or 0.0))
@@ -286,7 +299,7 @@ class MazeController:
                 # before this attempt, rather than reversing by a guessed
                 # number of encoder ticks.  This handles unequal wheel slip
                 # and keeps the next turn on the tile grid.
-                center_target = origin
+                center_target = self.pose.expected_center(self.pose.tile)
                 centered = self._return_to_center(forward=False)
                 position = self.hardware.position()
                 center_error = None
@@ -299,9 +312,8 @@ class MazeController:
                 self._debug("obstacle_stop", readings=reading, rgb=rgb, terrain=terrain,
                             distance=round(distance, 4), wheels=(0.0, 0.0),
                             gps_target=center_target, center_error=center_error, force=True)
-                # Do not reverse: the ToF has already identified this exit as
-                # blocked. The GPS correction above is a bounded centering
-                # maneuver, not the old blind back-up/forward loop.
+                # This is a bounded return to the nearest safe tile center,
+                # after which the frontier planner can route elsewhere.
                 return True
             encoder_complete = False
             if self.cell_wheel_ticks is not None and wheel_travel is not None:
@@ -383,6 +395,7 @@ class MazeController:
             raise RuntimeError("GPS position unavailable at startup")
         self.pose = TilePose(start)
         self.north_yaw = self.hardware.yaw()
+        self.pose.start_yaw = self.north_yaw or 0.0
         self.maze.visited.add(self.pose.tile)
         self.maze.set_terrain(self.pose.tile, "start")
         self._write_map()
@@ -431,11 +444,9 @@ class MazeController:
             direction = self.navigator.next_direction(self.pose.tile, self.pose.heading)
             if direction is None:
                 self.hardware.stop()
-                # This can happen transiently while a stopped robot has not
-                # yet refreshed its edge readings.  Re-scan instead of
-                # declaring the maze complete.
-                print("[scan] no reachable frontier yet; refreshing map")
-                continue
+                print("[done] no reachable unexplored frontier")
+                self._submit_map()
+                return
             if not self._face(direction):
                 self.hardware.stop()
                 return

@@ -44,8 +44,14 @@ class TilePose:
     def expected_center(self, tile=None):
         """Absolute grid center, anchored once to the measured start pose."""
         tile = self.tile if tile is None else tile
-        return (self.start_center[0] + tile[0] * TILE_SIZE_M,
-                self.start_center[1] - tile[1] * TILE_SIZE_M)
+        # Map east/north axes rotate with the robot's initial yaw. GPS yaw=0
+        # points along -z; positive yaw turns left.
+        import math
+        yaw = getattr(self, "start_yaw", 0.0)
+        east_x, east_z = math.cos(yaw), -math.sin(yaw)
+        north_x, north_z = -math.sin(yaw), -math.cos(yaw)
+        return (self.start_center[0] + TILE_SIZE_M * (tile[0] * east_x + tile[1] * north_x),
+                self.start_center[1] + TILE_SIZE_M * (tile[0] * east_z + tile[1] * north_z))
 
     def moved_distance(self, gps_position):
         if self.move_start is None or gps_position is None:
