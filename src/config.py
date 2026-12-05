@@ -7,9 +7,9 @@ DRIVE_SPEED = 2.6
 RETURN_SPEED = 2.8
 HEADING_HOLD_GAIN = 1.2
 MAX_HEADING_CORRECTION = 0.55
-# Wheel encoder difference correction, in wheel-speed units per radian.
-ENCODER_STRAIGHT_GAIN = 0.9
-MAX_ENCODER_CORRECTION = 0.5
+# GPS line tracking correction, in wheel-speed units per metre.
+LINE_HOLD_GAIN = 5.0
+MAX_LINE_CORRECTION = 0.45
 TURN_SPEED = 2.5
 TURN_BRAKE_GAIN = 3.0
 

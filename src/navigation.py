@@ -38,7 +38,13 @@ class FrontierNavigator:
         # Otherwise find the closest previously visited tile with an
         # unexplored open exit, then take the first BFS step toward it.
         frontier = None
-        for tile in previous:
+        # `previous` contains only the connected visited component.  Check
+        # every visited tile as a fallback too: a noisy/unknown reciprocal
+        # edge must not make the controller report that the maze is complete.
+        candidates = list(previous)
+        candidates.extend(tile for tile in self.maze_map.visited
+                          if tile not in previous)
+        for tile in candidates:
             if any(self.maze_map.edge(tile, direction) in ("open", "unknown")
                    and self._neighbor(tile, direction) not in self.maze_map.visited
                    for direction in DIRECTIONS):
@@ -54,6 +60,11 @@ class FrontierNavigator:
                     return direction
             return None
 
+        if frontier not in previous:
+            # There is no confirmed open route to this candidate yet.  Do not
+            # manufacture a move; the current tile will be rescanned and the
+            # direct/unknown branch above will decide safely.
+            return None
         step = frontier
         while previous[step] != current_tile:
             step = previous[step]

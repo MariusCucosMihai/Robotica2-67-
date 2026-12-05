@@ -1,13 +1,12 @@
 """Observe, plan, turn, and move one tile at a time."""
 
 import json
+import math
 from pathlib import Path
 
 from config import (CENTER_TOLERANCE_M, DRIVE_SPEED,
                     FLOOR_SAMPLE_INTERVAL_S,
-                    ENCODER_STRAIGHT_GAIN,
                     HEADING_HOLD_GAIN, MAX_HEADING_CORRECTION,
-                    MAX_ENCODER_CORRECTION,
                     MOVE_TIMEOUT_S, RETURN_SPEED,
                     RETURN_TIMEOUT_S, TILE_SIZE_M, TURN_ANGLE_RAD,
                     TURN_BRAKE_GAIN, TURN_SPEED, TURN_TIMEOUT_S,
@@ -40,6 +39,7 @@ class MazeController:
         self.last_centering_error = None
         self.move_yaw = None
         self.north_yaw = None
+        self.cell_wheel_ticks = None
 
     def _debug(self, event, readings=None, rgb=None, terrain=None,
                distance=None, wheels=None, force=False):
@@ -168,9 +168,43 @@ class MazeController:
         self.hardware.stop()
         return False
 
+    def _final_centering(self, target):
+        """Move the last few centimetres to an absolute GPS tile centre."""
+        start_time = self.hardware.time()
+        while self.hardware.step() != -1:
+            position = self.hardware.position()
+            if position is None:
+                continue
+            dx = target[0] - position[0]
+            dz = target[1] - position[1]
+            error = math.hypot(dx, dz)
+            if error <= CENTER_TOLERANCE_M:
+                self.hardware.stop()
+                return True
+            if self.hardware.time() - start_time > 2.5:
+                self.hardware.stop()
+                return False
+            current_yaw = self.hardware.yaw()
+            if current_yaw is None:
+                self.hardware.set_wheels(0.5, 0.5)
+                continue
+            # yaw=0 points toward GPS -z; positive yaw turns left.
+            desired_yaw = -math.atan2(dx, -dz)
+            yaw_error = angle_difference(desired_yaw, current_yaw)
+            if abs(yaw_error) > 0.22:
+                turn_speed = 0.8 if yaw_error > 0.0 else -0.8
+                self.hardware.set_wheels(-turn_speed, turn_speed)
+                continue
+            speed = min(0.8, max(0.35, error * 8.0))
+            correction = max(-0.35, min(0.35, yaw_error * 1.5))
+            self.hardware.set_wheels(speed - correction, speed + correction)
+        self.hardware.stop()
+        return False
+
     def _move_one_tile(self):
-        self.pose.begin_move(self.hardware.position())
-        previous_wheels = self.hardware.wheel_positions()
+        origin = self.pose.current_center or self.hardware.position()
+        self.pose.begin_move(origin)
+        wheel_start = self.hardware.wheel_positions()
         target_yaw = None
         if self.north_yaw is not None:
             target_yaw = self.north_yaw - self.pose.heading_index * TURN_ANGLE_RAD
@@ -178,11 +212,25 @@ class MazeController:
         left_tile_sampled = False
         self._floor_sample(force=True)  # leaving the current tile
         while self.hardware.step() != -1:
-            distance = self.pose.moved_distance(self.hardware.position())
+            position = self.hardware.position()
+            distance = self.pose.moved_distance(position)
+            wheel_now = self.hardware.wheel_positions()
+            wheel_travel = None
+            if wheel_start is not None and wheel_now is not None:
+                wheel_travel = (abs(wheel_now[0] - wheel_start[0]),
+                                abs(wheel_now[1] - wheel_start[1]))
             if self.hardware.time() - start_time > MOVE_TIMEOUT_S:
                 self.hardware.stop()
-                print("[motion] one-tile move timed out at %.3f m; stopping exploration" % distance)
-                return False
+                # A timeout is a failed attempt, not the end of exploration.
+                # Keep the robot where it stopped and let the map planner try
+                # another frontier edge on the next control cycle.
+                if reading := self.sensors.read():
+                    if reading["front"] is not None and reading["front"] <= 0.10:
+                        self.maze.set_edge(self.pose.tile, self.pose.heading, "wall")
+                print("[motion] one-tile move timed out at %.3f m; replanning" % distance)
+                self._debug("move_timeout", readings=reading, distance=round(distance, 4),
+                            wheels=(0.0, 0.0), force=True)
+                return True
             # Abort if a front sensor detects a close wall while crossing.
             reading = self.sensors.read()
             rgb, terrain = self._floor_sample()
@@ -207,15 +255,25 @@ class MazeController:
                 # This exit is no longer traversable.  Mark it before
                 # replanning, otherwise the frontier navigator retries it.
                 self.maze.set_edge(self.pose.tile, self.pose.heading, "wall")
-                self._return_to_center()
                 self._debug("obstacle_stop", readings=reading, rgb=rgb, terrain=terrain,
                             distance=round(distance, 4), wheels=(0.0, 0.0), force=True)
-                settled = self._settled_readings()
-                if settled is not None:
-                    self.maze.observe(self.pose.tile, self.pose.heading, settled)
+                # Do not reverse: the ToF has already identified this exit as
+                # blocked.  Reversing here was the source of the repeated
+                # back-up/forward loop and also introduced lateral drift.
                 return True
-            if distance >= 0.995 * TILE_SIZE_M:
+            encoder_complete = False
+            if self.cell_wheel_ticks is not None and wheel_travel is not None:
+                encoder_complete = (
+                    wheel_travel[0] >= self.cell_wheel_ticks[0] * 0.995
+                    and wheel_travel[1] >= self.cell_wheel_ticks[1] * 0.995)
+            gps_fallback_complete = (self.cell_wheel_ticks is None
+                                     and distance >= TILE_SIZE_M - 0.002)
+            if encoder_complete or gps_fallback_complete:
                 self.hardware.stop()
+                if self.cell_wheel_ticks is None and wheel_travel is not None:
+                    self.cell_wheel_ticks = wheel_travel
+                    print("[calibration] cell encoder ticks L/R=%.4f/%.4f" %
+                          self.cell_wheel_ticks)
                 self._floor_sample(force=True)  # arrived at the new tile
                 for _ in range(2):
                     if self.hardware.step() == -1:
@@ -229,31 +287,23 @@ class MazeController:
             if not left_tile_sampled and distance >= TILE_SIZE_M * 0.30:
                 self._floor_sample(force=True)  # clear event: definitely left tile
                 left_tile_sampled = True
-            left_speed = right_speed = DRIVE_SPEED
-            wheel_now = self.hardware.wheel_positions()
-            encoder_error = 0.0
-            if previous_wheels is not None and wheel_now is not None:
-                # Compare only this control interval.  A cumulative error
-                # grows throughout a tile and causes an oscillating zig-zag.
-                left_increment = abs(wheel_now[0] - previous_wheels[0])
-                right_increment = abs(wheel_now[1] - previous_wheels[1])
-                encoder_error = left_increment - right_increment
-                encoder_correction = max(
-                    -MAX_ENCODER_CORRECTION,
-                    min(MAX_ENCODER_CORRECTION,
-                        ENCODER_STRAIGHT_GAIN * encoder_error))
-                left_speed -= encoder_correction
-                right_speed += encoder_correction
-                previous_wheels = wheel_now
+            base_speed = DRIVE_SPEED
+            if self.cell_wheel_ticks is not None and wheel_travel is not None:
+                remaining = min(self.cell_wheel_ticks[0] - wheel_travel[0],
+                                self.cell_wheel_ticks[1] - wheel_travel[1])
+                if remaining < 0.25:
+                    base_speed = 0.8
+            left_speed = right_speed = base_speed
+            correction = 0.0
             if target_yaw is not None:
                 current_yaw = self.hardware.yaw()
                 if current_yaw is not None:
                     yaw_error = angle_difference(target_yaw, current_yaw)
-                    correction = max(-MAX_HEADING_CORRECTION,
-                                     min(MAX_HEADING_CORRECTION,
-                                         HEADING_HOLD_GAIN * yaw_error))
-                    left_speed -= correction
-                    right_speed += correction
+                    correction += HEADING_HOLD_GAIN * yaw_error
+            correction = max(-MAX_HEADING_CORRECTION,
+                             min(MAX_HEADING_CORRECTION, correction))
+            left_speed -= correction
+            right_speed += correction
             self._debug("moving", readings=reading, rgb=rgb, terrain=terrain,
                         distance=round(distance, 4), wheels=(left_speed, right_speed))
             self.hardware.set_wheels(left_speed, right_speed)
@@ -315,8 +365,11 @@ class MazeController:
             direction = self.navigator.next_direction(self.pose.tile, self.pose.heading)
             if direction is None:
                 self.hardware.stop()
-                print("[done] no reachable unexplored open exits")
-                return
+                # This can happen transiently while a stopped robot has not
+                # yet refreshed its edge readings.  Re-scan instead of
+                # declaring the maze complete.
+                print("[scan] no reachable frontier yet; refreshing map")
+                continue
             if not self._face(direction):
                 self.hardware.stop()
                 return
@@ -338,7 +391,8 @@ class MazeController:
                 continue
             print("[move] heading=%s for one tile" % self.pose.heading)
             if not self._move_one_tile():
-                return
+                self.hardware.stop()
+                continue
         self.hardware.stop()
 
 
