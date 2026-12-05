@@ -19,13 +19,13 @@ def classify_floor(rgb):
     if green > 8 and green > max(red, blue) * 1.35:
         return "green passage"
 
-    # This custom robot reads ordinary grey floor near RGB 34 and the black
-    # hole rim near RGB 0-20; the starter robot uses a different scale.
+    # Keep the hole threshold in sync with the recent custom-robot readings:
+    # grey floor is RGB 152-220; the black hole rim is around RGB 35.
     if brightness < HOLE_BRIGHTNESS_THRESHOLD:
         return "hole"
 
-    # Relative channel ranges are used because this robot's sensor output is
-    # darker than the starter robot's published calibration.
+    # Relative channel ranges identify the colored hazard tiles before the
+    # neutral grey/black fallback below.
     if (red > 45 and red > green * 1.1 and red <= green * 1.4
             and green > blue * 1.35):
         return "swamp"

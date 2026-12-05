@@ -18,14 +18,12 @@ TURN_BRAKE_GAIN = 3.0
 WALL_DISTANCE_M = 0.12
 OPEN_DISTANCE_M = 0.18
 MAX_SENSOR_DISTANCE_M = 0.8
-# Measured with this custom robot: normal grey floor is about RGB 34, while
-# the black rim at holes is typically RGB 0-20. See legacy calibration notes.
-# The hole border is black.  Use a conservative threshold because the colour
-# sensor is mounted ahead of the robot and must stop before the centre crosses
-# the 12 cm tile boundary.
-HOLE_BRIGHTNESS_THRESHOLD = 22
+# Recent robot logs show normal floor at RGB 152-220 and the black hole rim at
+# RGB 35. Keep the absolute limit low enough that dim floor/shadows (RGB 152)
+# cannot become holes, while preserving margin above the measured black rim.
+HOLE_BRIGHTNESS_THRESHOLD = 48
 HOLE_DARK_PIXEL_THRESHOLD = 18
-HOLE_RELATIVE_BRIGHTNESS = 0.72
+HOLE_RELATIVE_BRIGHTNESS = 0.20
 FLOOR_SAMPLE_INTERVAL_S = 0.1
 
 TURN_ANGLE_RAD = 1.57079632679
