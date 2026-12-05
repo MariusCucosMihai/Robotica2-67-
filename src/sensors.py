@@ -67,10 +67,10 @@ class DistanceSensors:
         # A direction counts as open only when both sensors on that side have
         # valid, clear readings. One close return is enough to report a wall;
         # a missing sensor value stays unknown instead of becoming "open".
-        # Front sensors are diagonal. Using min() made a side wall or a
-        # corner look like a wall directly ahead (for example 0.067 m on one
-        # sensor and 0.338 m on the other). Average the pair so a real
-        # frontal obstacle must be seen by both sensors.
+        # Front sensors are parallel and laterally offset. Using min() made a
+        # wall edge close to one side look like a wall directly ahead (for
+        # example 0.067 m on one sensor and 0.338 m on the other). Average the
+        # pair so a real frontal obstacle must be seen by both sensors.
         raw["front"] = self._front_distance(raw["front_left"], raw["front_right"])
         raw["left"] = self._combine(raw["left_front"], raw["left_rear"])
         raw["right"] = self._combine(raw["right_front"], raw["right_rear"])

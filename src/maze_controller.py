@@ -273,15 +273,33 @@ class MazeController:
                 return True
             if reading["front"] is not None and reading["front"] <= 0.07:
                 self.hardware.stop()
-                print("[motion] unexpected close obstacle at %.3f m; stopped" % distance)
+                print("[motion] front obstacle at %.3f m; FL=%.3f FR=%.3f; centering current tile" % (
+                    distance, reading.get("front_left") or -1.0,
+                    reading.get("front_right") or -1.0))
                 # This exit is no longer traversable.  Mark it before
                 # replanning, otherwise the frontier navigator retries it.
                 self.maze.set_edge(self.pose.tile, self.pose.heading, "wall")
+                # The ToF warning can happen before the robot is visually at
+                # the centre of the current tile.  Use the GPS centre recorded
+                # before this attempt, rather than reversing by a guessed
+                # number of encoder ticks.  This handles unequal wheel slip
+                # and keeps the next turn on the tile grid.
+                center_target = origin
+                centered = self._final_centering(center_target)
+                position = self.hardware.position()
+                center_error = None
+                if center_target is not None and position is not None:
+                    center_error = math.hypot(position[0] - center_target[0],
+                                              position[1] - center_target[1])
+                print("[motion] current tile centre gps=%s error=%s status=%s" % (
+                    position, None if center_error is None else round(center_error, 4),
+                    "ok" if centered else "timeout"))
                 self._debug("obstacle_stop", readings=reading, rgb=rgb, terrain=terrain,
-                            distance=round(distance, 4), wheels=(0.0, 0.0), force=True)
+                            distance=round(distance, 4), wheels=(0.0, 0.0),
+                            gps_target=center_target, center_error=center_error, force=True)
                 # Do not reverse: the ToF has already identified this exit as
-                # blocked.  Reversing here was the source of the repeated
-                # back-up/forward loop and also introduced lateral drift.
+                # blocked. The GPS correction above is a bounded centering
+                # maneuver, not the old blind back-up/forward loop.
                 return True
             encoder_complete = False
             if self.cell_wheel_ticks is not None and wheel_travel is not None:
