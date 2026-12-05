@@ -111,6 +111,19 @@ class MazeController:
         print("[map] submitted scoring matrix rows=%d cols=%d" % (len(matrix), len(matrix[0])))
         return True
 
+    def _return_to_start(self):
+        """Follow the confirmed open-tile graph back to the launch tile."""
+        route = self.navigator.route_to((0, 0), self.pose.tile)
+        if route is None:
+            print("[return] no confirmed route to start; submitting from current tile")
+            return False
+        for direction in route:
+            if not self._face(direction) or not self._move_one_tile():
+                print("[return] unable to complete route to start")
+                return False
+        print("[return] arrived at start tile")
+        return True
+
     def _floor_sample(self, force=False):
         """Refresh and read the colour sensor at tile/event/0.2 s cadence."""
         now = self.hardware.time()
@@ -543,6 +556,7 @@ class MazeController:
             if direction is None:
                 self.hardware.stop()
                 print("[done] no reachable unexplored frontier")
+                self._return_to_start()
                 self._submit_map()
                 return
             if not self._face(direction):

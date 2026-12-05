@@ -73,6 +73,23 @@ class FrontierNavigator:
                 return direction
         return None
 
+    def route_to(self, destination, current_tile):
+        """Return shortest confirmed-open route from current tile to destination."""
+        previous = self._bfs(current_tile)
+        if destination not in previous:
+            return None
+        path = []
+        tile = destination
+        while tile != current_tile:
+            parent = previous[tile]
+            for direction in DIRECTIONS:
+                if self._neighbor(parent, direction) == tile:
+                    path.append(direction)
+                    break
+            tile = parent
+        path.reverse()
+        return path
+
     @staticmethod
     def _neighbor(tile, direction):
         dx, dy = VECTORS[direction]
