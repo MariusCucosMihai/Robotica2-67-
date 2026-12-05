@@ -289,49 +289,6 @@ class MazeController:
         self.hardware.stop()
         return False
 
-    def _correct_side_clearance(self, readings):
-        """Use the known grid centre to correct genuine side-wall drift.
-
-        A close side return alone does not say which way to move: the opposite
-        side may be an opening. Correct only when GPS also proves the robot is
-        off the absolute centre of its current tile, then let the existing
-        bounded GPS controller move toward that centre.
-        """
-        left_values = [readings.get("left_front"), readings.get("left_rear")]
-        right_values = [readings.get("right_front"), readings.get("right_rear")]
-        left_close = any(value is not None and value < 0.10 for value in left_values)
-        right_close = any(value is not None and value < 0.10 for value in right_values)
-        if not (left_close or right_close):
-            return True
-
-        target = self.pose.expected_center(self.pose.tile)
-        position = self.hardware.position()
-        if target is None or position is None:
-            return True
-        error = math.hypot(target[0] - position[0], target[1] - position[1])
-        if error <= CENTER_TOLERANCE_M:
-            return True
-        # A large discrepancy is not a local wall-clearance adjustment. Avoid
-        # a long, potentially unsafe drive and let normal pose recovery handle it.
-        if error > 0.04:
-            print("[centering] side <0.10 m but grid error %.3f m is too large; no nudge" % error)
-            return True
-
-        close_side = "left" if left_close else "right"
-        opposite = "right" if left_close else "left"
-        print("[centering] %s side sensor <0.10 m; moving toward tile centre "
-              "(GPS error=%.3f m, opposite=%s)" % (close_side, error, opposite))
-        if not self._final_centering(target):
-            print("[centering] side-clearance correction did not reach the grid centre")
-            return False
-        final_position = self.hardware.position()
-        final_error = (math.hypot(target[0] - final_position[0],
-                                  target[1] - final_position[1])
-                       if final_position is not None else None)
-        print("[centering] side-clearance correction complete error=%s" %
-              (None if final_error is None else round(final_error, 4)))
-        return final_error is not None and final_error <= CENTER_TOLERANCE_M
-
     def _move_one_tile(self):
         # Grid targets stay anchored at startup, but odometry starts at the
         # robot's measured position. Mixing a theoretical origin with the
@@ -563,10 +520,6 @@ class MazeController:
             readings = self._settled_readings()
             if readings is None:
                 self.hardware.stop()
-                return
-            if not self._correct_side_clearance(readings):
-                self.hardware.stop()
-                print("[motion] side-clearance correction failed; stopping with pose uncertain")
                 return
             self.maze.observe(self.pose.tile, self.pose.heading, readings)
             rgb, terrain = self._floor_sample(force=True)
