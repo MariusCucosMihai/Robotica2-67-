@@ -21,6 +21,7 @@ from mapping import MazeMap
 from navigation import FrontierNavigator
 from robot import RobotHardware, angle_difference
 from sensors import DistanceSensors
+from token_detection import detect_tokens
 
 
 class MazeController:
@@ -44,6 +45,7 @@ class MazeController:
         self.move_yaw = None
         self.north_yaw = None
         self.cell_wheel_ticks = None
+        self.detected_wall_tokens = {}
 
     def _debug(self, event, readings=None, rgb=None, terrain=None,
                distance=None, wheels=None, gps_target=None,
@@ -134,6 +136,37 @@ class MazeController:
         rgb = self.floor_sensor.read_rgb()
         self.last_floor_sample = now
         return rgb, classify_floor(rgb)
+
+    def _inspect_wall_tokens(self):
+        """Inspect both side cameras over several stationary frames at tile centre."""
+        frames = []
+        for _ in range(5):
+            if self.hardware.step() == -1:
+                break
+            for name, camera in self.floor_sensor.cameras.items():
+                frames.append((name, camera.getImage(), camera.getWidth(), camera.getHeight()))
+        hypotheses, error = detect_tokens(frames)
+        if error:
+            print("[tokens] %s" % error)
+            return
+        if not hypotheses:
+            return
+        # A single transient contour is not map evidence. Require the same code
+        # to recur in at least two stopped frames before retaining it.
+        counts = {}
+        for item in hypotheses:
+            key = (item["camera"], item["code"])
+            counts.setdefault(key, []).append(item)
+        for (camera, code), observations in counts.items():
+            if len(observations) < 2:
+                continue
+            item = max(observations, key=lambda value: value["confidence"])
+            print("[tokens] tile=%s camera=%s type=%s code=%s face=%s rings=%s "
+                  "center=%s radius=%s confidence=%.2f" % (
+                      self.pose.tile, camera, item["kind"], code,
+                      item.get("face"), item.get("rings"), item["center"],
+                      item["radius"], item["confidence"]))
+            self.detected_wall_tokens[(self.pose.tile, camera, code)] = item
 
     def _turn(self, left):
         start_yaw = self.hardware.yaw()
@@ -535,6 +568,7 @@ class MazeController:
                 self.hardware.stop()
                 return
             self.maze.observe(self.pose.tile, self.pose.heading, readings)
+            self._inspect_wall_tokens()
             rgb, terrain = self._floor_sample(force=True)
             if self.pose.tile == (0, 0):
                 terrain = "start"

@@ -12,6 +12,7 @@ MODULES = (
     "robot",
     "sensors",
     "floor_detection",
+    "token_detection",
     "maze_controller",
 )
 

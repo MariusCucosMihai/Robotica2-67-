@@ -1,73 +1,62 @@
-# Robotica2-67- - note per i prossimi agenti
+# Robotica2-67- — handoff per i prossimi agenti
 
-## Obiettivo attuale
+## Stato e priorità
 
-Il robot esplora il labirinto a tile, costruisce una mappa locale e deve evitare i buchi neri. Il sorgente modulare è in `src/`; il controller singolo caricato da Webots è `src/robot0Controller.py` e viene generato da `src/build_controller.py`.
+Repository: `C:\Users\Marius\Desktop\robocup\Robotica2-67-`.
+Il robot ha raggiunto il 76,11% di correttezza mappa in una run; la guida tile-per-tile è considerata funzionante. Non cambiare la normale guida senza una ragione dimostrata dai log. L'utente richiede commit italiani brevi a fine lavoro e push dopo modifiche rilevanti.
 
-Il viewer si avvia con `python src/map_viewer.py live_map.json`: apre `http://127.0.0.1:8765/` e aggiorna la mappa nel browser ogni 250 ms.
+Sorgente modulare in `src/`; `src/robot0Controller.py` è un bundle generato da `src/build_controller.py`.
 
-## Correzione del problema dei buchi
+## Modifiche già presenti nel working tree (non ancora committate)
 
-Il PDF `Regole.pdf` stabilisce che il bordo del buco è nero, si trova a 1,5 cm dalle tile vicine e che il robot deve evitarlo. Il sensore colore è montato nella parte anteriore e quindi deve rilevare il bordo prima che il centro del robot entri nella tile.
+- `src/token_detection.py` nuovo: prototipo OpenCV per Hough circles/contorni tagliati, classificazione sperimentale di faccine triste/neutra/felice e somma dei cinque colori per i target concentrici.
+- `src/build_controller.py` include `token_detection` nel bundle.
+- `src/maze_controller.py` acquisisce cinque frame delle camere laterali mentre è fermo al centro tile e stampa ipotesi ripetute con `[tokens]`.
+- Bundle `src/robot0Controller.py` rigenerato dopo queste modifiche.
 
-La protezione è in `src/floor_detection.py` e `src/maze_controller.py`:
+Queste rilevazioni **non sono ancora collegate alla mappa finale**. La stima faccine è a bassa confidenza e il codice dei target concentrici è un primo tentativo non convalidato. Non descriverle come riconoscimento affidabile o completato. Verificare `git status` prima di editare: non sovrascrivere o scartare queste modifiche.
 
-- il frame del sensore colore viene aggiornato prima della lettura durante il movimento;
-- invece di un solo pixel viene analizzata una patch centrale 3x3;
-- viene mantenuto il pixel più scuro, così un bordo nero stretto non viene diluito dalla media del pavimento;
-- una lettura molto scura blocca le ruote, marca l'arco corrente come `hole` e non chiama `advance_tile()`;
-- il planner non considera più quell'uscita e ripianifica.
+## Riconoscimento token: requisiti
 
-Il colore viene campionato all'inizio/arrivo della tile, dopo aver lasciato circa il 30% della tile e ogni 0,2 secondi mentre il robot si muove. La soglia considera anche una baseline adattiva del pavimento, utile quando il nero della mappa non è RGB `(0, 0, 0)`.
+Regole ufficiali v26:
 
-Ogni tile visitata salva anche il proprio centro GPS in `TilePose.centers`. Se durante il movimento viene rilevato un buco o un ostacolo, il controller ferma le ruote, torna in retromarcia entro `CENTER_TOLERANCE_M` dal centro della tile sicura e solo dopo ripianifica. Un ostacolo frontale chiude subito l'arco come `wall`, evitando di riprovare la stessa uscita.
+- Vittime bidimensionali: Φ = H (sad), Ψ = S (neutral), Ω = U (happy); token 3D fake non vanno riportati.
+- Target cognitivi: campionare cinque bande concentriche ai raggi 0, 0.3, 0.5, 0.7, 0.9 del raggio esterno. Valori B=+2, G=+1, Y=0, R=-1, K=-2; somme 0..3 => F/P/C/O, altre somme fake.
+- La camera può vedere il target inclinato come ellisse; registrare più frame. Token vicini possono riempire gran parte del frame e risultare tagliati.
+- I token sono al centro dei muri. Fare la scansione da fermi al centro di ogni tile (già agganciata in `run()`).
+- Codici token sul muro: H/S/U/F/P/C/O. Le regole dicono di concatenare codici nello stesso slot da alto a basso, poi da sinistra a destra.
 
-Gli archi `unknown` sono ora candidati di esplorazione: una lettura distanza borderline non fa dichiarare la mappa completa. Durante l'attraversamento rettilineo entrambe le ruote ricevono esattamente lo stesso comando. I sensori laterali servono solo a mappare pareti/aperture e non devono modificare la velocità delle ruote; non usare trim fissi o correzioni GPS/IMU per il rettilineo.
+Fonti: https://erebus.rcj.cloud/docs/programming/wall-tokens/ e https://erebus.rcj.cloud/docs/rules/mapping/.
 
-Il rientro dopo buco/ostacolo usa il centro GPS della tile sicura e velocità uguali all'indietro. Non riutilizzare la vecchia correzione IMU senza verificare il segno sul modello Webots: era una possibile causa della deriva laterale dopo una svolta. I rientri stampano `[motion] returned to tile centre error=...` per verificare l'errore GPS reale.
+Prossimo lavoro: associa ogni camera a lato sinistro/destro rispetto all'heading; stima la posizione orizzontale del token nel frame e mappala alla cella 1/3/centrale del bordo tile, conservando direzione e codice. Integra i token in `MazeMap.submission_matrix()` e `snapshot()`. Richiedi conferma su frame multipli e alta confidenza; scarta fake/letture ambigue. La geometria/FOV delle camere va verificata in `erebus-26.1/game/protos/custom_robot.proto`. Non inviare messaggi di report token al supervisor senza verificare prima le regole di comunicazione e la confidenza.
 
-Se il robot continua a cadere, verificare per prima cosa i valori RGB stampati con `[hazard]` e `[floor]`, la posizione/orientamento del `colour_sensor` nel JSON e che il bundle sia stato rigenerato.
+L'utente ha chiesto anche di sostituire vecchie texture greche con faccine. Prima localizzare gli asset e controllare se le texture sono fornite dal progetto Erebus o generate dai world files. Non modificare la distribuzione Erebus o asset condivisi senza accertare che siano parte del workspace/progetto locale; preferire una patch locale facilmente reversibile. La cartella `erebus-26.1` è sorella del repository `Robotica2-67-`, non parte del suo git.
 
-## Pipeline del controller
+## Correzione bordi e movimento
 
-1. `robot.py`: motori, GPS, IMU/gyro.
-2. `sensors.py`: sensori di distanza v9 (`dsFL`, `dsFR`, ecc.) o fallback e-puck.
-3. `floor_detection.py`: camere e classificazione del pavimento.
-4. `mapping.py`: archi `wall/open/hole/unknown` e terreno delle tile.
-5. `navigation.py`: BFS verso l'uscita aperta non visitata più vicina.
-6. `maze_controller.py`: osserva, gira, ricontrolla e percorre una tile. Campiona il colore ogni 0,2 s e applica il trim della ruota destra durante la corsa; si assesta prima di avanzare la posa GPS.
-7. `build_controller.py`: crea il file Python autosufficiente per l'upload.
+La mappa in `src/mapping.py` memorizza edge `wall/open/hole/unknown`. L'utente ha chiesto di evitare che un tentativo fallito falsifichi un bordo. In `src/maze_controller.py`, un rilevamento frontale confermato prima del centro marca oggi `wall` con `force=True`; va distinto da timeout/stallo o da sensori ambigui. Solo una misura frontale concorde, ripetuta e geometricamente coerente deve chiudere l'arco; la sola mancata progressione non basta. Mantenere `unknown` finché non c'è evidenza valida. Una traversata completata è evidenza certa di `open`.
 
-## Regole tile rilevanti dal PDF 2027
+Movimento a GPS/encoder/IMU e rientro allo start quando `[done] no reachable unexplored frontier` sono presenti e funzionanti nell'ultima versione committata (`a867abe`). Non rimuovere il rientro. La correzione laterale automatica sotto 10 cm è stata rimossa in `f083982`: non reintrodurla.
 
-- Tile standard: 12 cm x 12 cm.
-- Buchi: bordo nero; vanno evitati e sono pareti virtuali per il tipo linear/floating.
-- Palude: marrone; aumenta il consumo della batteria.
-- Ostacolo: colore non specificato, massimo uno per tile, centro sulla tile.
-- Checkpoint: tile argento.
-- Tile di contatto: ciano; il robot deve restare fermo 5 secondi per cambiare batteria.
-- Passaggi tra aree: una tile larga, colorata e con ingresso/uscita non ambigui. I colori sono quelli della sezione 3.4 del PDF.
-- Il sensore colore serve per il pavimento; camere RGB e sensori distanza servono anche per pareti/ostacoli e token.
-- Un LoP avviene se il robot cade in un buco o resta fermo almeno 20 secondi; il sistema lo riposiziona all'ultimo checkpoint o allo start.
+Il rilevamento buco usa soglia assoluta 48 e soglia relativa 0.20; dai log pavimento normale RGB 152–220, bordo buco RGB circa 35, swamp RGB circa 128/101/55. Evitare di classificare pavimento grigio o swamp come buco.
 
-La mappa ufficiale usa, per Area 1-3, `1` parete, `2` buco, `3` palude, `4` checkpoint, `5` start, `x` ostacolo, `k` contatto e codici specifici per i passaggi. L'attuale `MazeMap.render()` è un debug ASCII e non è ancora il formato di submission ufficiale.
+## Mappa/submission
 
-## Procedura dopo ogni modifica
+La mappa ufficiale è una matrice `(4H+1) × (4W+1)`. La matrice attesa fornita dall'utente è l'esempio Erebus `mapping_example_1`, 17×17. Il robot ha ottenuto 76,11%; la submission è in `C:\Users\Marius\Desktop\robocup\erebus-26.1\game\controllers\robot0Controller\submitted_map.json` dopo una run. La posizione del `5` per lo start risultava allineata; i token non venivano rilevati né inclusi. Checkpoint argentato non è distinguibile in modo affidabile dal pavimento con la sola 1×1 colour sensor: servono prove RGB/camera e calibrazione.
 
-Dalla cartella `Robotica2-67-`:
+Il `submitted_map.json` runtime è generato fuori dal repository, quindi leggere la versione aggiornata dopo una nuova simulazione. La gold matrix dell'utente contiene token, checkpoint, swamp, buchi e pareti; non hardcodare le coordinate dell'esempio nel mapper, perché la mappa deve funzionare su maze diversi.
+
+## Generazione e verifiche
+
+Da `Robotica2-67-`:
 
 ```powershell
-python -m py_compile src/*.py
-python src/build_controller.py
+python src\build_controller.py
+git diff --check
 ```
 
-Il secondo comando aggiorna sia `src/robot0Controller.py` sia il controller in `erebus-26.1/game/controllers/robot0Controller/robot0Controller.py`.
+Il build aggiorna `src/robot0Controller.py` e il controller upload in `erebus-26.1/...`, che è esterno al repository Git corrente. Non eseguire suite di test salvo richiesta esplicita; i build e i controlli diff sono parte della consegna. Ispezionare `git status` e il diff prima del commit. Commit con messaggio italiano breve; push dopo una modifica sostanziale come richiesto dall'utente.
 
-## Prossimi controlli consigliati
+## Ultimo commit noto
 
-1. Testare una corsia con un buco davanti e verificare che la distanza GPS resti sotto una tile e che l'arco diventi `hole`.
-2. Calibrare `HOLE_BRIGHTNESS_THRESHOLD` e `HOLE_DARK_PIXEL_THRESHOLD` usando i log RGB reali, senza abbassare la soglia al punto da perdere il bordo nero.
-3. Aggiungere test con oggetti finti dei sensori per `FloorSensor.is_hole()`, `MazeMap.set_hole_ahead()` e il fatto che la posa non avanzi.
-4. Implementare la submission della matrice ufficiale e la gestione esplicita di checkpoint, batteria/contact tile, passaggi e ostacoli.
-5. Rigenerare sempre il bundle prima di eseguire Webots.
-6. Avviare il viewer dalla stessa cartella di lavoro del controller, oppure passargli il percorso assoluto del `live_map.json`.
+`a867abe Riporta il robot alla tile iniziale` (push completato). Seguito da modifiche locali al riconoscitore descritte sopra.
