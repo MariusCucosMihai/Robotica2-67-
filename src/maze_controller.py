@@ -278,14 +278,14 @@ class MazeController:
                     reading.get("front_right") or -1.0))
                 # This exit is no longer traversable.  Mark it before
                 # replanning, otherwise the frontier navigator retries it.
-                self.maze.set_edge(self.pose.tile, self.pose.heading, "wall")
+                self.maze.set_edge(self.pose.tile, self.pose.heading, "wall", force=True)
                 # The ToF warning can happen before the robot is visually at
                 # the centre of the current tile.  Use the GPS centre recorded
                 # before this attempt, rather than reversing by a guessed
                 # number of encoder ticks.  This handles unequal wheel slip
                 # and keeps the next turn on the tile grid.
                 center_target = origin
-                centered = self._final_centering(center_target)
+                centered = self._return_to_center(forward=False)
                 position = self.hardware.position()
                 center_error = None
                 if center_target is not None and position is not None:

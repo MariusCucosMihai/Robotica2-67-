@@ -41,12 +41,18 @@ class MazeMap:
             direction = relative_to_map[view]
             self.set_edge(tile, direction, state)
 
-    def set_edge(self, tile, direction, state):
+    def set_edge(self, tile, direction, state, force=False):
         dx, dy = VECTORS[direction]
         neighbor = (tile[0] + dx, tile[1] + dy)
         # A confirmed hazard is monotonic.  Sensor noise after the robot
         # backs away must not turn a wall or hole back into an open exit.
-        if self.edges[tile][direction] in ("hole", "wall") and state != self.edges[tile][direction]:
+        current = self.edges[tile][direction]
+        if current in ("hole", "wall") and state != current and not force:
+            return
+        # Once an exit has been confirmed open, a later noisy side/corner
+        # reading must not erase the only route to an unexplored tile. A
+        # movement-time ToF collision may explicitly close it with force=True.
+        if current == "open" and state == "wall" and not force:
             return
         self.edges[tile][direction] = state
         self.edges[neighbor][OPPOSITE[direction]] = state
