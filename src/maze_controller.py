@@ -42,7 +42,9 @@ class MazeController:
         self.cell_wheel_ticks = None
 
     def _debug(self, event, readings=None, rgb=None, terrain=None,
-               distance=None, wheels=None, force=False):
+               distance=None, wheels=None, gps_target=None,
+               center_error=None, wheel_travel=None, yaw_error=None,
+               completion=None, force=False):
         """Append a compact motion/sensor sample for Webots diagnosis."""
         now = self.hardware.time()
         if not force and self.last_debug_sample is not None and now - self.last_debug_sample < 0.2:
@@ -62,6 +64,11 @@ class MazeController:
             "rgb": list(rgb) if rgb else None,
             "terrain": terrain,
             "wheels": list(wheels) if wheels else None,
+            "gps_target": list(gps_target) if gps_target else None,
+            "center_error": center_error,
+            "wheel_travel": list(wheel_travel) if wheel_travel else None,
+            "yaw_error": yaw_error,
+            "completion": completion,
         }
         try:
             with self.debug_path.open("a", encoding="utf-8") as stream:
@@ -205,6 +212,21 @@ class MazeController:
         origin = self.pose.current_center or self.hardware.position()
         self.pose.begin_move(origin)
         wheel_start = self.hardware.wheel_positions()
+        heading_vectors = {
+            "north": (0.0, -TILE_SIZE_M),
+            "east": (TILE_SIZE_M, 0.0),
+            "south": (0.0, TILE_SIZE_M),
+            "west": (-TILE_SIZE_M, 0.0),
+        }
+        expected_target = None
+        if origin is not None:
+            offset = heading_vectors[self.pose.heading]
+            expected_target = (origin[0] + offset[0], origin[1] + offset[1])
+        print("[move-start] tile=%s heading=%s gps=%s target=%s wheels=%s yaw=%.4f" % (
+            self.pose.tile, self.pose.heading, origin, expected_target,
+            wheel_start, self.hardware.yaw() or 0.0))
+        self._debug("move_start", distance=0.0, wheels=(0.0, 0.0),
+                    gps_target=expected_target, wheel_travel=(0.0, 0.0), force=True)
         target_yaw = None
         if self.north_yaw is not None:
             target_yaw = self.north_yaw - self.pose.heading_index * TURN_ANGLE_RAD
@@ -279,9 +301,23 @@ class MazeController:
                     if self.hardware.step() == -1:
                         return False
                 self.pose.advance_tile()
-                self.pose.register_center(self.hardware.position())
+                final_position = self.hardware.position()
+                final_error = None
+                if expected_target is not None and final_position is not None:
+                    final_error = math.hypot(final_position[0] - expected_target[0],
+                                             final_position[1] - expected_target[1])
+                self.pose.register_center(final_position)
+                print("[tile-complete] tile=%s gps=%s target=%s error=%s "
+                      "travel=%s reason=%s" % (
+                          self.pose.tile, final_position, expected_target,
+                          None if final_error is None else round(final_error, 4),
+                          None if wheel_travel is None else tuple(round(v, 4) for v in wheel_travel),
+                          "encoders" if encoder_complete else "gps"))
                 self._debug("tile_complete", readings=reading, rgb=rgb, terrain=terrain,
-                            distance=round(distance, 4), wheels=(0.0, 0.0), force=True)
+                            distance=round(distance, 4), wheels=(0.0, 0.0),
+                            gps_target=expected_target, center_error=final_error,
+                            wheel_travel=wheel_travel,
+                            completion=("encoders" if encoder_complete else "gps"), force=True)
                 self._write_map()
                 return True
             if not left_tile_sampled and distance >= TILE_SIZE_M * 0.30:
