@@ -197,7 +197,7 @@ class MazeController:
         return centered
 
     def _final_centering(self, target):
-        """Move the last few centimetres to an absolute GPS tile centre."""
+        """Drive smoothly to an absolute GPS target without bang-bang turns."""
         start_time = self.hardware.time()
         while self.hardware.step() != -1:
             position = self.hardware.position()
@@ -214,18 +214,20 @@ class MazeController:
                 return False
             current_yaw = self.hardware.yaw()
             if current_yaw is None:
-                self.hardware.set_wheels(0.5, 0.5)
-                continue
-            # Forward vector in GPS coordinates is (-sin(yaw), -cos(yaw));
-            # this inverse must use both signed target deltas.
+                self.hardware.stop()
+                return False
+            # Forward vector in GPS coordinates is (-sin(yaw), -cos(yaw)).
             desired_yaw = math.atan2(-dx, -dz)
             yaw_error = angle_difference(desired_yaw, current_yaw)
-            if abs(yaw_error) > 0.22:
-                turn_speed = 0.8 if yaw_error > 0.0 else -0.8
-                self.hardware.set_wheels(-turn_speed, turn_speed)
-                continue
-            speed = min(0.8, max(0.35, error * 8.0))
-            correction = max(-0.35, min(0.35, yaw_error * 1.5))
+            # Prefer reversing when the target is behind, instead of rotating
+            # in place and making a sequence of lateral corrections.
+            direction = 1.0
+            if abs(yaw_error) > math.pi / 2.0:
+                desired_yaw = angle_difference(desired_yaw + math.pi, 0.0)
+                yaw_error = angle_difference(desired_yaw, current_yaw)
+                direction = -1.0
+            speed = min(1.25, max(0.28, error * 5.0)) * direction
+            correction = max(-0.55, min(0.55, yaw_error * 1.8))
             self.hardware.set_wheels(speed - correction, speed + correction)
         self.hardware.stop()
         return False
@@ -279,14 +281,16 @@ class MazeController:
                     rgb, self.maze.neighbor(self.pose.tile, self.pose.heading)))
                 # Turn around first, then drive forward to the recorded
                 # centre. This avoids the drifting reverse manoeuvre.
-                if self._turn(left=True) and self._turn(left=True):
-                    self._return_to_center(forward=True)
+                turned_around = self._turn(left=True) and self._turn(left=True)
+                returned = turned_around and self._return_to_center(forward=True)
                 self._debug("hole_stop", readings=reading, rgb=rgb, terrain=terrain,
                             distance=round(distance, 4), wheels=(0.0, 0.0), force=True)
                 # The pose is deliberately not advanced: the robot is still
                 # on the current safe tile.  True means the controller can
                 # continue exploring after replanning around this hole.
-                return True
+                if not returned:
+                    print("[motion] hole recovery failed; stopping with pose uncertain")
+                return returned
             if reading["front"] is not None and reading["front"] <= 0.07:
                 self.hardware.stop()
                 print("[motion] front obstacle at %.3f m; FL=%.3f FR=%.3f; centering current tile" % (
@@ -352,6 +356,9 @@ class MazeController:
                         self.pose.tile, final_position, expected_target,
                         None if final_error is None else round(final_error, 4),
                         "ok" if centered else "timeout"))
+                    if not centered:
+                        self.hardware.stop()
+                        return False
                 print("[tile-complete] tile=%s gps=%s target=%s error=%s "
                       "travel=%s reason=%s" % (
                           self.pose.tile, final_position, expected_target,

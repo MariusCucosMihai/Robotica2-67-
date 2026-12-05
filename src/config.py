@@ -33,7 +33,7 @@ TURN_TOLERANCE_RAD = 0.025
 TURN_TIMEOUT_S = 3.0
 MOVE_TIMEOUT_S = 7.0
 RETURN_TIMEOUT_S = 6.0
-CENTER_TOLERANCE_M = 0.015
+CENTER_TOLERANCE_M = 0.008
 
 # Ordered choice when several unexplored exits are available.
 EXIT_PRIORITY = ("front", "left", "right", "back")
