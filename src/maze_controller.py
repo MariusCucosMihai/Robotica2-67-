@@ -150,7 +150,7 @@ class MazeController:
         """Drive to the GPS center of the last safe tile after a hazard."""
         # move_start is the centre recorded immediately before this attempt;
         # using it avoids chasing a drifting GPS estimate from an older tile.
-        target = self.pose.move_start or self.pose.current_center
+        target = self.pose.expected_center(self.pose.tile)
         if target is None:
             self.hardware.stop()
             return False
@@ -209,7 +209,9 @@ class MazeController:
         return False
 
     def _move_one_tile(self):
-        origin = self.pose.current_center or self.hardware.position()
+        # Every tile is tied to the original start coordinate. Never let a
+        # measured, slightly displaced arrival become the next tile target.
+        origin = self.pose.expected_center(self.pose.tile)
         self.pose.begin_move(origin)
         wheel_start = self.hardware.wheel_positions()
         heading_vectors = {
@@ -324,7 +326,17 @@ class MazeController:
                 if expected_target is not None and final_position is not None:
                     final_error = math.hypot(final_position[0] - expected_target[0],
                                              final_position[1] - expected_target[1])
-                self.pose.register_center(final_position)
+                self.pose.register_center(expected_target)
+                if final_error is not None and final_error > CENTER_TOLERANCE_M:
+                    centered = self._final_centering(expected_target)
+                    final_position = self.hardware.position()
+                    if final_position is not None:
+                        final_error = math.hypot(final_position[0] - expected_target[0],
+                                                 final_position[1] - expected_target[1])
+                    print("[centering] tile=%s gps=%s target=%s error=%s status=%s" % (
+                        self.pose.tile, final_position, expected_target,
+                        None if final_error is None else round(final_error, 4),
+                        "ok" if centered else "timeout"))
                 print("[tile-complete] tile=%s gps=%s target=%s error=%s "
                       "travel=%s reason=%s" % (
                           self.pose.tile, final_position, expected_target,

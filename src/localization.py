@@ -13,6 +13,7 @@ class TilePose:
     def __init__(self, initial_gps_position):
         self.tile = (0, 0)
         self.heading_index = 0
+        self.start_center = initial_gps_position
         self.move_start = initial_gps_position
         self.centers = {(0, 0): initial_gps_position}
 
@@ -39,6 +40,12 @@ class TilePose:
     def register_center(self, gps_position):
         if gps_position is not None:
             self.centers[self.tile] = gps_position
+
+    def expected_center(self, tile=None):
+        """Absolute grid center, anchored once to the measured start pose."""
+        tile = self.tile if tile is None else tile
+        return (self.start_center[0] + tile[0] * TILE_SIZE_M,
+                self.start_center[1] - tile[1] * TILE_SIZE_M)
 
     def moved_distance(self, gps_position):
         if self.move_start is None or gps_position is None:
