@@ -33,7 +33,13 @@ TURN_TOLERANCE_RAD = 0.025
 TURN_TIMEOUT_S = 3.0
 MOVE_TIMEOUT_S = 7.0
 RETURN_TIMEOUT_S = 6.0
-CENTER_TOLERANCE_M = 0.015
+# Erebus GPS is centimetre-subtile accurate; keep tile arrivals tight so
+# position error cannot accumulate across successive moves.
+CENTER_TOLERANCE_M = 0.008
+OBSTACLE_CENTER_TOLERANCE_M = 0.012
+GPS_LINE_HOLD_GAIN = 7.0
+MAX_GPS_LINE_CORRECTION = 0.35
+MOVE_SLOWDOWN_DISTANCE_M = 0.035
 
 # Ordered choice when several unexplored exits are available.
 EXIT_PRIORITY = ("front", "left", "right", "back")

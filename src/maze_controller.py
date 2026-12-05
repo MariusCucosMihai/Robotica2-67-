@@ -5,6 +5,8 @@ import math
 from pathlib import Path
 
 from config import (CENTER_TOLERANCE_M, DRIVE_SPEED,
+                    GPS_LINE_HOLD_GAIN, MAX_GPS_LINE_CORRECTION,
+                    MOVE_SLOWDOWN_DISTANCE_M, OBSTACLE_CENTER_TOLERANCE_M,
                     FLOOR_SAMPLE_INTERVAL_S,
                     HEADING_HOLD_GAIN, MAX_HEADING_CORRECTION,
                     MOVE_TIMEOUT_S, RETURN_SPEED,
@@ -211,16 +213,19 @@ class MazeController:
                 remaining = min(encoder_distance[0] - travelled[0],
                                 encoder_distance[1] - travelled[1])
                 speed = min(1.8, max(0.55, remaining * 2.0))
-                self.hardware.set_wheels(speed, speed)
+                signed_speed = speed if forward else -speed
+                self.hardware.set_wheels(signed_speed, signed_speed)
             # Wheel odometry brings the robot back along its incoming track;
             # GPS then removes residual slip with a short, smooth correction.
             pos = self.hardware.position()
-            if pos is not None and math.hypot(pos[0] - target[0], pos[1] - target[1]) <= 0.025:
+            if (pos is not None
+                    and math.hypot(pos[0] - target[0], pos[1] - target[1])
+                    <= OBSTACLE_CENTER_TOLERANCE_M):
                 self.hardware.stop()
                 print("[motion] encoder retrace complete gps_error=%.4f m" %
                       math.hypot(pos[0] - target[0], pos[1] - target[1]))
                 return True
-        centered = self._final_centering(target)
+        centered = self._final_centering(target, OBSTACLE_CENTER_TOLERANCE_M)
         position = self.hardware.position()
         error = math.hypot(position[0] - target[0], position[1] - target[1]) if position else None
         self.last_centering_error = error
@@ -228,9 +233,19 @@ class MazeController:
             None if error is None else round(error, 4), "ok" if centered else "failed"))
         return centered
 
-    def _final_centering(self, target):
-        """Drive smoothly to an absolute GPS target without bang-bang turns."""
+    def _final_centering(self, target, tolerance=CENTER_TOLERANCE_M):
+        """Make a short, bounded GPS correction to an absolute tile centre."""
         start_time = self.hardware.time()
+        initial_position = self.hardware.position()
+        initial_yaw = self.hardware.yaw()
+        if initial_position is None or initial_yaw is None:
+            self.hardware.stop()
+            return False
+        initial_error_x = target[0] - initial_position[0]
+        initial_error_z = target[1] - initial_position[1]
+        forward = (-math.sin(initial_yaw), -math.cos(initial_yaw))
+        along = initial_error_x * forward[0] + initial_error_z * forward[1]
+        direction = 1.0 if along >= 0.0 else -1.0
         while self.hardware.step() != -1:
             position = self.hardware.position()
             if position is None:
@@ -238,10 +253,10 @@ class MazeController:
             dx = target[0] - position[0]
             dz = target[1] - position[1]
             error = math.hypot(dx, dz)
-            if error <= CENTER_TOLERANCE_M:
+            if error <= tolerance:
                 self.hardware.stop()
                 return True
-            if self.hardware.time() - start_time > 2.5:
+            if self.hardware.time() - start_time > RETURN_TIMEOUT_S:
                 self.hardware.stop()
                 return False
             current_yaw = self.hardware.yaw()
@@ -250,31 +265,33 @@ class MazeController:
                 return False
             # Forward vector in GPS coordinates is (-sin(yaw), -cos(yaw)).
             desired_yaw = math.atan2(-dx, -dz)
-            yaw_error = angle_difference(desired_yaw, current_yaw)
-            # Prefer reversing when the target is behind, instead of rotating
-            # in place and making a sequence of lateral corrections.
-            direction = 1.0
-            if abs(yaw_error) > math.pi / 2.0:
+            if direction < 0.0:
                 desired_yaw = angle_difference(desired_yaw + math.pi, 0.0)
-                yaw_error = angle_difference(desired_yaw, current_yaw)
-                direction = -1.0
-            speed = min(1.25, max(0.28, error * 5.0)) * direction
-            correction = max(-0.55, min(0.55, yaw_error * 1.8))
+            yaw_error = angle_difference(desired_yaw, current_yaw)
+            # Keep one travel direction for the whole trim. Switching between
+            # forward and reverse near 90 degrees made the old controller arc.
+            speed = min(0.9, max(0.20, error * 3.0)) * direction
+            correction = max(-0.35, min(0.35, yaw_error * 1.3))
             self.hardware.set_wheels(speed - correction, speed + correction)
         self.hardware.stop()
         return False
 
     def _move_one_tile(self):
-        # Every tile is tied to the original start coordinate. Never let a
-        # measured, slightly displaced arrival become the next tile target.
-        origin = self.pose.expected_center(self.pose.tile)
+        # Grid targets stay anchored at startup, but odometry starts at the
+        # robot's measured position. Mixing a theoretical origin with the
+        # physical pose caused every small arrival error to carry forward.
+        origin = self.hardware.position()
+        if origin is None:
+            self.hardware.stop()
+            return False
         self.pose.begin_move(origin)
         wheel_start = self.hardware.wheel_positions()
         next_tile = self.maze.neighbor(self.pose.tile, self.pose.heading)
         expected_target = self.pose.expected_center(next_tile)
-        print("[move-start] tile=%s heading=%s gps=%s target=%s wheels=%s yaw=%.4f" % (
-            self.pose.tile, self.pose.heading, origin, expected_target,
-            wheel_start, self.hardware.yaw() or 0.0))
+        print("[move-start] tile=%s heading=%s gps=%s grid_origin=%s target=%s wheels=%s yaw=%.4f" % (
+            self.pose.tile, self.pose.heading, origin,
+            self.pose.expected_center(self.pose.tile), expected_target, wheel_start,
+            self.hardware.yaw() or 0.0))
         self._debug("move_start", distance=0.0, wheels=(0.0, 0.0),
                     gps_target=expected_target, wheel_travel=(0.0, 0.0), force=True)
         target_yaw = None
@@ -324,7 +341,13 @@ class MazeController:
                 if not returned:
                     print("[motion] hole recovery failed; stopping with pose uncertain")
                 return returned
-            if reading["front"] is not None and reading["front"] <= 0.07:
+            front_left = reading.get("front_left")
+            front_right = reading.get("front_right")
+            front_confirmed = (
+                reading["front"] is not None and reading["front"] <= 0.07
+                and front_left is not None and front_right is not None
+                and front_left <= 0.12 and front_right <= 0.12)
+            if front_confirmed:
                 self.hardware.stop()
                 print("[motion] front obstacle at %.3f m; FL=%.3f FR=%.3f; centering current tile" % (
                     distance, reading.get("front_left") or -1.0,
@@ -338,7 +361,8 @@ class MazeController:
                 # number of encoder ticks.  This handles unequal wheel slip
                 # and keeps the next turn on the tile grid.
                 center_target = self.pose.expected_center(self.pose.tile)
-                centered = self._return_to_center(forward=False)
+                centered = self._return_to_center(
+                    forward=False, encoder_distance=wheel_travel)
                 position = self.hardware.position()
                 center_error = None
                 if center_target is not None and position is not None:
@@ -355,19 +379,11 @@ class MazeController:
                 # The discrete pose is only trustworthy after reaching its
                 # absolute centre. Never rotate or plan from a failed return.
                 return centered
-            encoder_complete = False
-            if self.cell_wheel_ticks is not None and wheel_travel is not None:
-                encoder_complete = (
-                    wheel_travel[0] >= self.cell_wheel_ticks[0] * 0.995
-                    and wheel_travel[1] >= self.cell_wheel_ticks[1] * 0.995)
-            gps_fallback_complete = (self.cell_wheel_ticks is None
-                                     and distance >= TILE_SIZE_M - 0.002)
-            if encoder_complete or gps_fallback_complete:
+            gps_error = (math.hypot(expected_target[0] - position[0],
+                                    expected_target[1] - position[1])
+                         if position is not None else None)
+            if gps_error is not None and gps_error <= CENTER_TOLERANCE_M:
                 self.hardware.stop()
-                if self.cell_wheel_ticks is None and wheel_travel is not None:
-                    self.cell_wheel_ticks = wheel_travel
-                    print("[calibration] cell encoder ticks L/R=%.4f/%.4f" %
-                          self.cell_wheel_ticks)
                 self._floor_sample(force=True)  # arrived at the new tile
                 for _ in range(2):
                     if self.hardware.step() == -1:
@@ -397,25 +413,34 @@ class MazeController:
                           self.pose.tile, final_position, expected_target,
                           None if final_error is None else round(final_error, 4),
                           None if wheel_travel is None else tuple(round(v, 4) for v in wheel_travel),
-                          "encoders" if encoder_complete else "gps"))
+                          "gps"))
                 self._debug("tile_complete", readings=reading, rgb=rgb, terrain=terrain,
                             distance=round(distance, 4), wheels=(0.0, 0.0),
                             gps_target=expected_target, center_error=final_error,
                             wheel_travel=wheel_travel,
-                            completion=("encoders" if encoder_complete else "gps"), force=True)
+                            completion="gps", force=True)
                 self._write_map()
                 return True
             if not left_tile_sampled and distance >= TILE_SIZE_M * 0.30:
                 self._floor_sample(force=True)  # clear event: definitely left tile
                 left_tile_sampled = True
-            base_speed = DRIVE_SPEED
-            if self.cell_wheel_ticks is not None and wheel_travel is not None:
-                remaining = min(self.cell_wheel_ticks[0] - wheel_travel[0],
-                                self.cell_wheel_ticks[1] - wheel_travel[1])
-                if remaining < 0.25:
-                    base_speed = 0.8
+            remaining = max(0.0, gps_error or 0.0)
+            base_speed = min(DRIVE_SPEED,
+                             max(0.55, DRIVE_SPEED * min(1.0,
+                                 remaining / MOVE_SLOWDOWN_DISTANCE_M)))
             left_speed = right_speed = base_speed
             correction = 0.0
+            # GPS cross-track feedback keeps the chassis on the line joining
+            # the two grid centres; the IMU term damps heading error.
+            if position is not None:
+                grid_origin = self.pose.expected_center(self.pose.tile)
+                yaw_for_line = target_yaw if target_yaw is not None else 0.0
+                left_vector = (-math.cos(yaw_for_line), math.sin(yaw_for_line))
+                lateral = ((position[0] - grid_origin[0]) * left_vector[0]
+                           + (position[1] - grid_origin[1]) * left_vector[1])
+                correction -= max(-MAX_GPS_LINE_CORRECTION,
+                                  min(MAX_GPS_LINE_CORRECTION,
+                                      lateral * GPS_LINE_HOLD_GAIN))
             if target_yaw is not None:
                 current_yaw = self.hardware.yaw()
                 if current_yaw is not None:
