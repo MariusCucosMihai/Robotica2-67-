@@ -216,8 +216,9 @@ class MazeController:
             if current_yaw is None:
                 self.hardware.set_wheels(0.5, 0.5)
                 continue
-            # yaw=0 points toward GPS -z; positive yaw turns left.
-            desired_yaw = -math.atan2(dx, -dz)
+            # Forward vector in GPS coordinates is (-sin(yaw), -cos(yaw));
+            # this inverse must use both signed target deltas.
+            desired_yaw = math.atan2(-dx, -dz)
             yaw_error = angle_difference(desired_yaw, current_yaw)
             if abs(yaw_error) > 0.22:
                 turn_speed = 0.8 if yaw_error > 0.0 else -0.8
@@ -314,7 +315,9 @@ class MazeController:
                             gps_target=center_target, center_error=center_error, force=True)
                 # This is a bounded return to the nearest safe tile center,
                 # after which the frontier planner can route elsewhere.
-                return True
+                # The discrete pose is only trustworthy after reaching its
+                # absolute centre. Never rotate or plan from a failed return.
+                return centered
             encoder_complete = False
             if self.cell_wheel_ticks is not None and wheel_travel is not None:
                 encoder_complete = (
@@ -469,7 +472,8 @@ class MazeController:
             print("[move] heading=%s for one tile" % self.pose.heading)
             if not self._move_one_tile():
                 self.hardware.stop()
-                continue
+                print("[motion] pose uncertain; stopping instead of planning from a false tile")
+                return
         self.hardware.stop()
 
 
