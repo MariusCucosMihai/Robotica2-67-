@@ -8,6 +8,7 @@ from pathlib import Path
 from config import (CENTER_TOLERANCE_M, DRIVE_SPEED,
                     GPS_LINE_HOLD_GAIN, MAX_GPS_LINE_CORRECTION,
                     MOVE_SLOWDOWN_DISTANCE_M, OBSTACLE_CENTER_TOLERANCE_M,
+                    OBSTACLE_TILE_ARRIVAL_TOLERANCE_M,
                     FLOOR_SAMPLE_INTERVAL_S,
                     HEADING_HOLD_GAIN, MAX_HEADING_CORRECTION,
                     MOVE_TIMEOUT_S, RETURN_SPEED,
@@ -359,42 +360,54 @@ class MazeController:
                 reading["front"] is not None and reading["front"] <= 0.07
                 and front_left is not None and front_right is not None
                 and front_left <= 0.12 and front_right <= 0.12)
+            obstacle_at_target = False
             if front_confirmed:
-                self.hardware.stop()
-                print("[motion] front obstacle at %.3f m; FL=%.3f FR=%.3f; centering current tile" % (
-                    distance, reading.get("front_left") or -1.0,
-                    reading.get("front_right") or -1.0))
-                # This exit is no longer traversable.  Mark it before
-                # replanning, otherwise the frontier navigator retries it.
-                self.maze.set_edge(self.pose.tile, self.pose.heading, "wall", force=True)
-                # The ToF warning can happen before the robot is visually at
-                # the centre of the current tile.  Use the GPS centre recorded
-                # before this attempt, rather than reversing by a guessed
-                # number of encoder ticks.  This handles unequal wheel slip
-                # and keeps the next turn on the tile grid.
-                center_target = self.pose.expected_center(self.pose.tile)
-                centered = self._return_to_center(
-                    forward=False, encoder_distance=wheel_travel)
-                position = self.hardware.position()
-                center_error = None
-                if center_target is not None and position is not None:
-                    center_error = math.hypot(position[0] - center_target[0],
-                                              position[1] - center_target[1])
-                print("[motion] current tile centre gps=%s error=%s status=%s" % (
-                    position, None if center_error is None else round(center_error, 4),
-                    "ok" if centered else "timeout"))
-                self._debug("obstacle_stop", readings=reading, rgb=rgb, terrain=terrain,
-                            distance=round(distance, 4), wheels=(0.0, 0.0),
-                            gps_target=center_target, center_error=center_error, force=True)
-                # This is a bounded return to the nearest safe tile center,
-                # after which the frontier planner can route elsewhere.
-                # The discrete pose is only trustworthy after reaching its
-                # absolute centre. Never rotate or plan from a failed return.
-                return centered
+                target_error = (math.hypot(expected_target[0] - position[0],
+                                           expected_target[1] - position[1])
+                                if position is not None else None)
+                if (target_error is not None
+                        and target_error <= OBSTACLE_TILE_ARRIVAL_TOLERANCE_M):
+                    # The forward ToFs have a broad field of view and may see
+                    # side walls at a junction. If GPS says the robot reached
+                    # the next grid centre, accept the crossing and inspect
+                    # that tile instead of falsely closing this edge/backing up.
+                    obstacle_at_target = True
+                    self.hardware.stop()
+                    print("[motion] front ToF saw a nearby wall at the next tile "
+                          "centre (error=%.3f m); accepting arrival" % target_error)
+                else:
+                    self.hardware.stop()
+                    print("[motion] front obstacle at %.3f m; FL=%.3f FR=%.3f; "
+                          "returning to current tile centre" % (
+                              distance, reading.get("front_left") or -1.0,
+                              reading.get("front_right") or -1.0))
+                    # Only a stop well before the destination centre proves
+                    # this edge blocked; a late ToF reading alone is ambiguous.
+                    self.maze.set_edge(self.pose.tile, self.pose.heading,
+                                       "wall", force=True)
+                    center_target = self.pose.expected_center(self.pose.tile)
+                    centered = self._return_to_center(
+                        forward=False, encoder_distance=wheel_travel)
+                    position = self.hardware.position()
+                    center_error = None
+                    if center_target is not None and position is not None:
+                        center_error = math.hypot(position[0] - center_target[0],
+                                                  position[1] - center_target[1])
+                    print("[motion] current tile centre gps=%s error=%s status=%s" % (
+                        position, None if center_error is None else round(center_error, 4),
+                        "ok" if centered else "timeout"))
+                    self._debug("obstacle_stop", readings=reading, rgb=rgb, terrain=terrain,
+                                distance=round(distance, 4), wheels=(0.0, 0.0),
+                                gps_target=center_target, center_error=center_error, force=True)
+                    return centered
             gps_error = (math.hypot(expected_target[0] - position[0],
                                     expected_target[1] - position[1])
                          if position is not None else None)
-            if gps_error is not None and gps_error <= CENTER_TOLERANCE_M:
+            reached_center = (gps_error is not None and (
+                gps_error <= CENTER_TOLERANCE_M
+                or (obstacle_at_target
+                    and gps_error <= OBSTACLE_TILE_ARRIVAL_TOLERANCE_M)))
+            if reached_center:
                 self.hardware.stop()
                 self._floor_sample(force=True)  # arrived at the new tile
                 for _ in range(2):
@@ -429,12 +442,13 @@ class MazeController:
                           self.pose.tile, final_position, expected_target,
                           None if final_error is None else round(final_error, 4),
                           None if wheel_travel is None else tuple(round(v, 4) for v in wheel_travel),
-                          "gps"))
+                          "gps_obstacle_center" if obstacle_at_target else "gps"))
                 self._debug("tile_complete", readings=reading, rgb=rgb, terrain=terrain,
                             distance=round(distance, 4), wheels=(0.0, 0.0),
                             gps_target=expected_target, center_error=final_error,
                             wheel_travel=wheel_travel,
-                            completion="gps", force=True)
+                            completion=("gps_obstacle_center" if obstacle_at_target else "gps"),
+                            force=True)
                 self._write_map()
                 return True
             if not left_tile_sampled and distance >= TILE_SIZE_M * 0.30:
