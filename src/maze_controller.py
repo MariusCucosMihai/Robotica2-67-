@@ -182,12 +182,44 @@ class MazeController:
             self.floor_sensor.refresh_camera_frames()
         return readings
 
-    def _return_to_center(self, forward=False):
+    def _return_to_center(self, forward=False, encoder_distance=None):
         """Return to the absolute centre of the current safe tile."""
         target = self.pose.expected_center(self.pose.tile)
         if target is None:
             self.hardware.stop()
             return False
+        if encoder_distance is not None:
+            # After the 180-degree turn at a hole, retrace the actual wheel
+            # rotation recorded since leaving this tile. This avoids a GPS
+            # chase across the tile and naturally handles a partial crossing.
+            start_wheels = self.hardware.wheel_positions()
+            started = self.hardware.time()
+            while self.hardware.step() != -1:
+                now = self.hardware.wheel_positions()
+                if now is None or start_wheels is None:
+                    self.hardware.stop()
+                    return False
+                travelled = (abs(now[0] - start_wheels[0]), abs(now[1] - start_wheels[1]))
+                if travelled[0] >= encoder_distance[0] and travelled[1] >= encoder_distance[1]:
+                    self.hardware.stop()
+                    break
+                if self.hardware.time() - started > RETURN_TIMEOUT_S:
+                    self.hardware.stop()
+                    print("[motion] encoder retrace timed out ticks=%s/%s target=%s" % (
+                        travelled, encoder_distance))
+                    return False
+                remaining = min(encoder_distance[0] - travelled[0],
+                                encoder_distance[1] - travelled[1])
+                speed = min(1.8, max(0.55, remaining * 2.0))
+                self.hardware.set_wheels(speed, speed)
+            # Wheel odometry brings the robot back along its incoming track;
+            # GPS then removes residual slip with a short, smooth correction.
+            pos = self.hardware.position()
+            if pos is not None and math.hypot(pos[0] - target[0], pos[1] - target[1]) <= 0.025:
+                self.hardware.stop()
+                print("[motion] encoder retrace complete gps_error=%.4f m" %
+                      math.hypot(pos[0] - target[0], pos[1] - target[1]))
+                return True
         centered = self._final_centering(target)
         position = self.hardware.position()
         error = math.hypot(position[0] - target[0], position[1] - target[1]) if position else None
@@ -282,7 +314,8 @@ class MazeController:
                 # Turn around first, then drive forward to the recorded
                 # centre. This avoids the drifting reverse manoeuvre.
                 turned_around = self._turn(left=True) and self._turn(left=True)
-                returned = turned_around and self._return_to_center(forward=True)
+                returned = turned_around and self._return_to_center(
+                    forward=True, encoder_distance=wheel_travel)
                 self._debug("hole_stop", readings=reading, rgb=rgb, terrain=terrain,
                             distance=round(distance, 4), wheels=(0.0, 0.0), force=True)
                 # The pose is deliberately not advanced: the robot is still
