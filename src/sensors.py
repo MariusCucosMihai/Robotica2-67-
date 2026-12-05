@@ -67,7 +67,11 @@ class DistanceSensors:
         # A direction counts as open only when both sensors on that side have
         # valid, clear readings. One close return is enough to report a wall;
         # a missing sensor value stays unknown instead of becoming "open".
-        raw["front"] = self._combine(raw["front_left"], raw["front_right"])
+        # Front sensors are diagonal. Using min() made a side wall or a
+        # corner look like a wall directly ahead (for example 0.067 m on one
+        # sensor and 0.338 m on the other). Average the pair so a real
+        # frontal obstacle must be seen by both sensors.
+        raw["front"] = self._front_distance(raw["front_left"], raw["front_right"])
         raw["left"] = self._combine(raw["left_front"], raw["left_rear"])
         raw["right"] = self._combine(raw["right_front"], raw["right_rear"])
         if self.layout == "stock_e-puck":
@@ -80,4 +84,11 @@ class DistanceSensors:
             valid = first if second is None else second
             return valid if valid is not None and valid <= 0.12 else None
         return min(first, second)
+
+    @staticmethod
+    def _front_distance(first, second):
+        if first is None or second is None:
+            valid = first if second is None else second
+            return valid if valid is not None and valid <= 0.12 else None
+        return (first + second) / 2.0
 
