@@ -2,6 +2,7 @@
 
 import json
 import math
+import statistics
 from pathlib import Path
 
 from config import (CENTER_TOLERANCE_M, DRIVE_SPEED,
@@ -95,6 +96,12 @@ class MazeController:
             print("[map] no emitter; saved internal map only")
             return False
         matrix = self.maze.submission_matrix()
+        matrix_path = Path.cwd() / "submitted_map.json"
+        try:
+            matrix_path.write_text(json.dumps(matrix), encoding="utf-8")
+        except OSError as error:
+            print("[map] unable to save submitted matrix %s: %s" % (matrix_path, error))
+        print("[map] saved submitted matrix to %s" % matrix_path)
         import struct
         payload = struct.pack("2i", len(matrix), len(matrix[0]))
         payload += ",".join(value for row in matrix for value in row).encode("utf-8")
@@ -175,14 +182,19 @@ class MazeController:
         return False
 
     def _settled_readings(self, samples=4):
-        """Let the distance sensors refresh at rest after a turn."""
-        readings = None
+        """Use a median of settled readings to suppress single-sample noise."""
+        observations = []
         for _ in range(samples):
             if self.hardware.step() == -1:
                 return None
-            readings = self.sensors.read()
+            observations.append(self.sensors.read())
             self.floor_sensor.refresh_camera_frames()
-        return readings
+        keys = set().union(*(sample.keys() for sample in observations))
+        return {
+            key: statistics.median(values) if (values := [sample[key] for sample in observations
+                                                          if sample.get(key) is not None]) else None
+            for key in keys
+        }
 
     def _return_to_center(self, forward=False, encoder_distance=None):
         """Return to the absolute centre of the current safe tile."""
@@ -388,7 +400,11 @@ class MazeController:
                 for _ in range(2):
                     if self.hardware.step() == -1:
                         return False
+                arrived_from = self.pose.tile
                 self.pose.advance_tile()
+                # Completing the crossing is direct evidence that this edge
+                # is traversable, even if its ToF readings were inconclusive.
+                self.maze.set_edge(arrived_from, self.pose.heading, "open")
                 final_position = self.hardware.position()
                 final_error = None
                 if expected_target is not None and final_position is not None:

@@ -105,14 +105,20 @@ class MazeMap:
         """Build the official (4H+1)x(4W+1) quarter-tile map matrix."""
         if not self.visited:
             return [["5"]]
-        min_x = min(x for x, _ in self.visited)
-        max_x = max(x for x, _ in self.visited)
-        min_y = min(y for _, y in self.visited)
-        max_y = max(y for _, y in self.visited)
+        # A hole is deliberately not visited, but it is still a scored tile.
+        # Include every explicitly classified terrain tile in the map bounds
+        # and matrix, otherwise a hole just beyond the explored area vanishes.
+        mapped_tiles = self.visited | {
+            tile for tile, terrain in self.terrain.items() if terrain != "unknown"
+        }
+        min_x = min(x for x, _ in mapped_tiles)
+        max_x = max(x for x, _ in mapped_tiles)
+        min_y = min(y for _, y in mapped_tiles)
+        max_y = max(y for _, y in mapped_tiles)
         width, height = max_x - min_x + 1, max_y - min_y + 1
         rows, cols = 4 * height + 1, 4 * width + 1
         matrix = [["0" for _ in range(cols)] for _ in range(rows)]
-        for tile in self.visited:
+        for tile in mapped_tiles:
             x, y = tile
             c, r = (x - min_x) * 4, (max_y - y) * 4
             # A wall occupies the complete tile edge; open edges remain 0.
