@@ -5,9 +5,13 @@ from pathlib import Path
 
 from config import (CENTER_TOLERANCE_M, DRIVE_SPEED,
                     FLOOR_SAMPLE_INTERVAL_S,
+                    ENCODER_STRAIGHT_GAIN,
+                    HEADING_HOLD_GAIN, MAX_HEADING_CORRECTION,
+                    MAX_ENCODER_CORRECTION,
                     MOVE_TIMEOUT_S, RETURN_SPEED,
                     RETURN_TIMEOUT_S, TILE_SIZE_M, TURN_ANGLE_RAD,
-                    TURN_BRAKE_GAIN, TURN_TIMEOUT_S, TURN_TOLERANCE_RAD)
+                    TURN_BRAKE_GAIN, TURN_SPEED, TURN_TIMEOUT_S,
+                    TURN_TOLERANCE_RAD)
 from floor_detection import FloorSensor, classify_floor
 from localization import TilePose
 from mapping import MazeMap
@@ -35,6 +39,7 @@ class MazeController:
             print("[debug] unable to reset %s: %s" % (self.debug_path, error))
         self.last_centering_error = None
         self.move_yaw = None
+        self.north_yaw = None
 
     def _debug(self, event, readings=None, rgb=None, terrain=None,
                distance=None, wheels=None, force=False):
@@ -51,6 +56,7 @@ class MazeController:
             "heading": self.pose.heading if self.pose else None,
             "gps": list(position) if position else None,
             "yaw": self.hardware.yaw(),
+            "wheel_encoders": self.hardware.wheel_positions(),
             "distance_from_tile_start": distance,
             "readings": readings,
             "rgb": list(rgb) if rgb else None,
@@ -164,6 +170,10 @@ class MazeController:
 
     def _move_one_tile(self):
         self.pose.begin_move(self.hardware.position())
+        previous_wheels = self.hardware.wheel_positions()
+        target_yaw = None
+        if self.north_yaw is not None:
+            target_yaw = self.north_yaw - self.pose.heading_index * TURN_ANGLE_RAD
         start_time = self.hardware.time()
         left_tile_sampled = False
         self._floor_sample(force=True)  # leaving the current tile
@@ -219,11 +229,34 @@ class MazeController:
             if not left_tile_sampled and distance >= TILE_SIZE_M * 0.30:
                 self._floor_sample(force=True)  # clear event: definitely left tile
                 left_tile_sampled = True
+            left_speed = right_speed = DRIVE_SPEED
+            wheel_now = self.hardware.wheel_positions()
+            encoder_error = 0.0
+            if previous_wheels is not None and wheel_now is not None:
+                # Compare only this control interval.  A cumulative error
+                # grows throughout a tile and causes an oscillating zig-zag.
+                left_increment = abs(wheel_now[0] - previous_wheels[0])
+                right_increment = abs(wheel_now[1] - previous_wheels[1])
+                encoder_error = left_increment - right_increment
+                encoder_correction = max(
+                    -MAX_ENCODER_CORRECTION,
+                    min(MAX_ENCODER_CORRECTION,
+                        ENCODER_STRAIGHT_GAIN * encoder_error))
+                left_speed -= encoder_correction
+                right_speed += encoder_correction
+                previous_wheels = wheel_now
+            if target_yaw is not None:
+                current_yaw = self.hardware.yaw()
+                if current_yaw is not None:
+                    yaw_error = angle_difference(target_yaw, current_yaw)
+                    correction = max(-MAX_HEADING_CORRECTION,
+                                     min(MAX_HEADING_CORRECTION,
+                                         HEADING_HOLD_GAIN * yaw_error))
+                    left_speed -= correction
+                    right_speed += correction
             self._debug("moving", readings=reading, rgb=rgb, terrain=terrain,
-                        distance=round(distance, 4), wheels=(DRIVE_SPEED, DRIVE_SPEED))
-            # Match the working repository controller: side sensors are used
-            # for map/navigation decisions, never to steer a tile crossing.
-            self.hardware.set_wheels(DRIVE_SPEED, DRIVE_SPEED)
+                        distance=round(distance, 4), wheels=(left_speed, right_speed))
+            self.hardware.set_wheels(left_speed, right_speed)
         return False
 
     def run(self):
@@ -233,6 +266,7 @@ class MazeController:
         if start is None:
             raise RuntimeError("GPS position unavailable at startup")
         self.pose = TilePose(start)
+        self.north_yaw = self.hardware.yaw()
         self.maze.visited.add(self.pose.tile)
         self.maze.set_terrain(self.pose.tile, "start")
         self._write_map()

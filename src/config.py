@@ -1,10 +1,15 @@
-"""Configuration for the v9 tile-by-tile rescue controller."""
+"""Configuration for the v10 encoder-assisted tile controller."""
 
 TIME_STEP_MS = 32
 TILE_SIZE_M = 0.12
 MAX_WHEEL_SPEED = 6.28
 DRIVE_SPEED = 2.6
 RETURN_SPEED = 2.8
+HEADING_HOLD_GAIN = 1.2
+MAX_HEADING_CORRECTION = 0.55
+# Wheel encoder difference correction, in wheel-speed units per radian.
+ENCODER_STRAIGHT_GAIN = 0.9
+MAX_ENCODER_CORRECTION = 0.5
 TURN_SPEED = 2.5
 TURN_BRAKE_GAIN = 3.0
 

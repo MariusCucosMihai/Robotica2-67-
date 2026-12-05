@@ -18,11 +18,15 @@ class RobotHardware:
         # stock Erebus PROTOs; wheel1/wheel2 in v9.json name wheel bodies.
         self.motor1 = self._device("wheel1 motor")
         self.motor2 = self._device("wheel2 motor")
+        self.encoder1 = self._device("wheel1 sensor")
+        self.encoder2 = self._device("wheel2 sensor")
         self.left_motor = None
         self.right_motor = None
         for motor in (self.motor1, self.motor2):
             motor.setPosition(float("inf"))
             motor.setVelocity(0.0)
+        self.encoder1.enable(TIME_STEP_MS)
+        self.encoder2.enable(TIME_STEP_MS)
 
         self.gps = self._device("gps")
         self.imu = self.robot.getDevice("inertial_unit")
@@ -76,6 +80,18 @@ class RobotHardware:
             self.integrated_yaw += float(values[1]) * dt
         self.last_gyro_time = now
         return self.integrated_yaw
+
+    def wheel_positions(self):
+        """Return physical (left, right) wheel angles."""
+        first = self.encoder1.getValue()
+        second = self.encoder2.getValue()
+        if first is None or second is None:
+            return None
+        # wheel1 is physically right in v9; expose physical order so the
+        # controller cannot accidentally invert its correction sign.
+        if self.right_motor is self.motor1:
+            return float(second), float(first)
+        return float(first), float(second)
 
     def set_wheels(self, left, right):
         self.left_motor.setVelocity(max(-MAX_WHEEL_SPEED, min(MAX_WHEEL_SPEED, left)))
