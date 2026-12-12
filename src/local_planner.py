@@ -11,7 +11,9 @@ class LocalOccupancyPlanner:
     MAX_RANGE_M = 0.80
     MIN_HIT_M = 0.035
     HIT_THRESHOLD = 2
-    ROBOT_CLEARANCE_M = 0.040
+    # Circumscribed chassis radius plus a small simulation margin. This keeps
+    # A* from choosing a gap that fits a point robot but not the real chassis.
+    ROBOT_CLEARANCE_M = 0.055
     MAX_EXPANSIONS = 5000
     NEIGHBORS = ((1, 0, 1.0), (-1, 0, 1.0), (0, 1, 1.0), (0, -1, 1.0),
                  (1, 1, 1.414), (1, -1, 1.414), (-1, 1, 1.414), (-1, -1, 1.414))

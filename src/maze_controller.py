@@ -546,9 +546,23 @@ class MazeController:
             if (planning_failed_since is not None
                     and self.hardware.time() - planning_failed_since > 1.0):
                 self.hardware.stop()
-                print("[lidar-plan] no safe local route to tile target; returning to source centre")
-                centered = self._return_to_center(
-                    forward=False, encoder_distance=wheel_travel)
+                # This is a navigation-only block: the quarter-edge wall
+                # samples still describe the measured half-wall, while the
+                # tile graph must not retry a gap narrower than the chassis.
+                self.maze.set_edge(self.pose.tile, self.pose.heading,
+                                   "wall", force=True)
+                center_target = self.pose.current_center
+                print("[lidar-plan] no chassis-safe route through this opening; "
+                      "marking transition blocked and returning by GPS")
+                self._debug("lidar_no_route", readings=reading,
+                            distance=round(distance, 4), wheels=(0.0, 0.0),
+                            gps_target=center_target,
+                            lidar={"points": sum(value is not None for value in lidar_scan or ()),
+                                   "goal": [round(move_goal[0], 3), round(move_goal[1], 3)],
+                                   "blocked_transition": True}, force=True)
+                # The attempted route may have curved; encoder retracing equal
+                # wheel distances would not follow that curve back accurately.
+                centered = self._return_to_center()
                 return centered
             if planning_failed_since is not None and not route_available:
                 self.hardware.stop()
