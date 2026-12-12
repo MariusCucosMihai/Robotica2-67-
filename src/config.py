@@ -20,7 +20,7 @@ OPEN_DISTANCE_M = 0.18
 MAX_SENSOR_DISTANCE_M = 0.8
 # Motion safety uses each forward-facing sensor independently. This is
 # intentionally more conservative than the map's cardinal edge classifier.
-FRONT_STOP_DISTANCE_M = 0.10
+FRONT_STOP_DISTANCE_M = 0.07
 FRONT_STOP_HARD_DISTANCE_M = 0.045
 FRONT_STOP_CONFIRMATIONS = 2
 # Recent robot logs show normal floor at RGB 152-220 and the black hole rim at
