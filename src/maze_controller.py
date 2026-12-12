@@ -290,7 +290,7 @@ class MazeController:
                     break
                 if self.hardware.time() - started > RETURN_TIMEOUT_S:
                     self.hardware.stop()
-                    print("[motion] encoder retrace timed out ticks=%s/%s target=%s" % (
+                    print("[motion] encoder retrace timed out ticks=%s target=%s" % (
                         travelled, encoder_distance))
                     return False
                 remaining = min(encoder_distance[0] - travelled[0],
@@ -472,6 +472,9 @@ class MazeController:
             if self.lidar.enabled and position is not None:
                 self.local_planner.integrate(
                     lidar_scan, position, self.hardware.yaw(), self.hardware.time())
+                if self.sensors.layout == "v9":
+                    self.local_planner.integrate_distance_sensors(
+                        reading, position, self.hardware.yaw())
                 if self.hardware.time() - last_plan_time >= 0.14:
                     goal_cell, lidar_path = self.local_planner.plan_near_target(
                         position, expected_target)
@@ -504,6 +507,7 @@ class MazeController:
                                     for value in (front_left, front_right))
             front_confirmed = (front_close_count >= FRONT_STOP_CONFIRMATIONS
                                or (hard_front_return and
+                                   not partial_front and
                                    (not self.lidar.enabled or lidar_blocker is not None)))
             route_available = bool(lidar_path and lidar_waypoint)
             deviation = 0.0

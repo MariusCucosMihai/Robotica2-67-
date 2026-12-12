@@ -11,7 +11,7 @@ class LocalOccupancyPlanner:
     MAX_RANGE_M = 0.80
     MIN_HIT_M = 0.035
     HIT_THRESHOLD = 2
-    ROBOT_CLEARANCE_M = 0.055
+    ROBOT_CLEARANCE_M = 0.040
     MAX_EXPANSIONS = 5000
     NEIGHBORS = ((1, 0, 1.0), (-1, 0, 1.0), (0, 1, 1.0), (0, -1, 1.0),
                  (1, 1, 1.414), (1, -1, 1.414), (-1, 1, 1.414), (-1, -1, 1.414))
@@ -89,6 +89,41 @@ class LocalOccupancyPlanner:
                 self.occupancy[hit_cell] = min(
                     12, max(0, self.occupancy.get(hit_cell, 0)) + 3)
         return True
+
+    def integrate_distance_sensors(self, readings, position, yaw):
+        """Fuse the v9 ToF beams so close side walls constrain A* routes."""
+        if readings is None or position is None or yaw is None:
+            return
+        fx, fz = -math.sin(yaw), -math.cos(yaw)
+        rx, rz = math.cos(yaw), -math.sin(yaw)
+        lx, lz = -rx, -rz
+        # (sensor key, forward offset, left offset, direction x/y)
+        beams = (
+            ("front_left", 0.040, 0.025, fx, fz),
+            ("front_right", 0.040, -0.025, fx, fz),
+            ("left_front", 0.025, 0.040, lx, lz),
+            ("left_rear", -0.025, 0.040, lx, lz),
+            ("right_front", 0.025, -0.040, rx, rz),
+            ("right_rear", -0.025, -0.040, rx, rz),
+            ("back", -0.040, 0.0, -fx, -fz),
+        )
+        for key, forward_offset, left_offset, dx, dz in beams:
+            distance = readings.get(key)
+            if distance is None or distance < 0.0 or distance >= 0.75:
+                continue
+            origin = (position[0] + fx * forward_offset + lx * left_offset,
+                      position[1] + fz * forward_offset + lz * left_offset)
+            start_cell = self._cell(origin)
+            end_distance = max(0.0, distance - 0.008)
+            endpoint = self._cell((origin[0] + dx * end_distance,
+                                   origin[1] + dz * end_distance))
+            cells = self._line(start_cell, endpoint)
+            for cell in cells[1:-1]:
+                self.occupancy[cell] = max(-8, self.occupancy.get(cell, 0) - 1)
+            if distance < 0.75:
+                hit = self._cell((origin[0] + dx * distance,
+                                  origin[1] + dz * distance))
+                self.occupancy[hit] = min(12, max(0, self.occupancy.get(hit, 0)) + 3)
 
     def _blocked_cells(self, bounds=None):
         radius = int(math.ceil(self.ROBOT_CLEARANCE_M / self.CELL_M))
