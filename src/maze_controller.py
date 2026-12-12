@@ -412,8 +412,11 @@ class MazeController:
                            and left <= FRONT_STOP_DISTANCE_M
                            and right <= FRONT_STOP_DISTANCE_M)
                 if blocked:
-                    centered = self._return_to_center(
-                        forward=False, encoder_distance=wheel_travel)
+                    self.maze.block_transition(
+                        self.pose.tile, self.pose.heading, "front obstacle timeout")
+                    # A local path may have curved around partial geometry;
+                    # return to the registered GPS centre, not by wheel retrace.
+                    centered = self._return_to_center()
                     print("[motion] timed-out blocked crossing; returned to source centre=%s" %
                           centered)
                     self._debug("move_timeout_blocked", readings=reading,
@@ -521,16 +524,18 @@ class MazeController:
                                            expected_target[1] - position[1])
                                 if position is not None else None)
                 self.hardware.stop()
+                self.maze.block_transition(
+                    self.pose.tile, self.pose.heading, "front obstacle")
                 print("[motion] front obstacle at %.3f m; FL=%s FR=%s "
-                      "target_error=%s; returning to last safe tile centre" % (
+                      "target_error=%s; passage blocked for this run, returning to "
+                      "last safe tile centre" % (
                           distance, front_left, front_right,
                           None if target_error is None else round(target_error, 3)))
-                # This may be a half-wall or an obstacle inside the next tile.
-                # Keep the tile edge unknown until the settled scan at the
-                # source tile can distinguish a full-width wall.
+                # This can be a half-wall, cube, curve or an undersized gap.
+                # Remember the failed passage for navigation while preserving
+                # the measured quarter-edge geometry for official scoring.
                 center_target = self.pose.expected_center(self.pose.tile)
-                centered = self._return_to_center(
-                    forward=False, encoder_distance=wheel_travel)
+                centered = self._return_to_center()
                 position = self.hardware.position()
                 center_error = None
                 if center_target is not None and position is not None:
@@ -549,8 +554,8 @@ class MazeController:
                 # This is a navigation-only block: the quarter-edge wall
                 # samples still describe the measured half-wall, while the
                 # tile graph must not retry a gap narrower than the chassis.
-                self.maze.set_edge(self.pose.tile, self.pose.heading,
-                                   "wall", force=True)
+                self.maze.block_transition(
+                    self.pose.tile, self.pose.heading, "no chassis-clear route")
                 center_target = self.pose.current_center
                 print("[lidar-plan] no chassis-safe route through this opening; "
                       "marking transition blocked and returning by GPS")
@@ -576,6 +581,7 @@ class MazeController:
                         return False
                 arrived_from = self.pose.tile
                 self.pose.advance_tile()
+                self.maze.clear_transition_block(arrived_from, self.pose.heading)
                 # Completing the crossing is direct evidence that this edge
                 # is traversable, even if its ToF readings were inconclusive.
                 # A completed physical crossing is stronger evidence than a

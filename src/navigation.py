@@ -32,6 +32,7 @@ class FrontierNavigator:
         for direction in preference:
             neighbor = self._neighbor(current_tile, direction)
             if (self.maze_map.edge(current_tile, direction) in ("open", "unknown")
+                    and not self.maze_map.transition_blocked(current_tile, direction)
                     and neighbor not in self.maze_map.visited):
                 return direction
 
@@ -46,6 +47,7 @@ class FrontierNavigator:
                           if tile not in previous)
         for tile in candidates:
             if any(self.maze_map.edge(tile, direction) in ("open", "unknown")
+                   and not self.maze_map.transition_blocked(tile, direction)
                    and self._neighbor(tile, direction) not in self.maze_map.visited
                    for direction in DIRECTIONS):
                 frontier = tile
@@ -56,6 +58,7 @@ class FrontierNavigator:
             for direction in preference:
                 neighbor = self._neighbor(current_tile, direction)
                 if (self.maze_map.edge(current_tile, direction) in ("open", "unknown")
+                        and not self.maze_map.transition_blocked(current_tile, direction)
                         and neighbor not in self.maze_map.visited):
                     return direction
             return None

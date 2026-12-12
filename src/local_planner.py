@@ -13,7 +13,9 @@ class LocalOccupancyPlanner:
     HIT_THRESHOLD = 2
     # Circumscribed chassis radius plus a small simulation margin. This keeps
     # A* from choosing a gap that fits a point robot but not the real chassis.
-    ROBOT_CLEARANCE_M = 0.055
+    # E-puck collision cylinder is 3.5 cm radius (Pi-puck.proto); add 1 cm
+    # for localization, grid discretization and steering error.
+    ROBOT_CLEARANCE_M = 0.045
     MAX_EXPANSIONS = 5000
     NEIGHBORS = ((1, 0, 1.0), (-1, 0, 1.0), (0, 1, 1.0), (0, -1, 1.0),
                  (1, 1, 1.414), (1, -1, 1.414), (-1, 1, 1.414), (-1, -1, 1.414))
@@ -93,21 +95,24 @@ class LocalOccupancyPlanner:
         return True
 
     def integrate_distance_sensors(self, readings, position, yaw):
-        """Fuse the v9 ToF beams so close side walls constrain A* routes."""
+        """Fuse v10 ToF rays using their exact custom_robot.proto origins."""
         if readings is None or position is None or yaw is None:
             return
         fx, fz = -math.sin(yaw), -math.cos(yaw)
         rx, rz = math.cos(yaw), -math.sin(yaw)
         lx, lz = -rx, -rz
+        # v10 JSON positions are millimetres: front at z=-37 mm, side at
+        # x=+/-37 mm, with paired side sensors at z=+/-11 mm. The naming in
+        # sensors.py already maps these into robot-relative left/right.
         # (sensor key, forward offset, left offset, direction x/y)
         beams = (
-            ("front_left", 0.040, 0.025, fx, fz),
-            ("front_right", 0.040, -0.025, fx, fz),
-            ("left_front", 0.025, 0.040, lx, lz),
-            ("left_rear", -0.025, 0.040, lx, lz),
-            ("right_front", 0.025, -0.040, rx, rz),
-            ("right_rear", -0.025, -0.040, rx, rz),
-            ("back", -0.040, 0.0, -fx, -fz),
+            ("front_left", 0.037, 0.011, fx, fz),
+            ("front_right", 0.037, -0.011, fx, fz),
+            ("left_front", 0.011, 0.037, lx, lz),
+            ("left_rear", -0.011, 0.037, lx, lz),
+            ("right_front", 0.011, -0.037, rx, rz),
+            ("right_rear", -0.011, -0.037, rx, rz),
+            ("back", -0.037, 0.0, -fx, -fz),
         )
         for key, forward_offset, left_offset, dx, dz in beams:
             distance = readings.get(key)
@@ -188,7 +193,7 @@ class LocalOccupancyPlanner:
         return None, None
 
     def plan(self, start, goal_cell):
-        """A* in the local grid; unknown space is costly, occupied is forbidden."""
+        """A* only through observed-clear space; inflated hits are forbidden."""
         if start is None or goal_cell is None:
             return None
         start_cell = self._cell(start)
@@ -222,13 +227,23 @@ class LocalOccupancyPlanner:
                     continue
                 if neighbor in blocked:
                     continue
+                # Unknown cells are not proof that the chassis fits. Only
+                # cells cleared by an actual LiDAR/ToF ray may form a bypass.
+                # The start is the sole exception to let the robot leave its
+                # own occupied/noisy sensor footprint.
+                if neighbor != start_cell and self.occupancy.get(neighbor, 0) > -1:
+                    continue
                 # Prevent diagonal corner cutting through two adjacent walls.
                 if dx and dy and ((current[0] + dx, current[1]) in blocked
                                   or (current[0], current[1] + dy) in blocked):
                     continue
-                cell_state = self.occupancy.get(neighbor, 0)
-                uncertainty_cost = 0.0 if cell_state <= -1 else 2.0
-                next_cost = cost + step_cost + uncertainty_cost
+                if dx and dy:
+                    side_a = (current[0] + dx, current[1])
+                    side_b = (current[0], current[1] + dy)
+                    if (side_a != start_cell and self.occupancy.get(side_a, 0) > -1
+                            or side_b != start_cell and self.occupancy.get(side_b, 0) > -1):
+                        continue
+                next_cost = cost + step_cost
                 if next_cost >= costs.get(neighbor, float("inf")):
                     continue
                 costs[neighbor] = next_cost

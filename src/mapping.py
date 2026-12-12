@@ -19,6 +19,10 @@ class MazeMap:
         # side, so a blocked transition never paints an entire side by itself.
         self.wall_segments = defaultdict(set)
         self.wall_tokens = defaultdict(set)
+        # A failed traversal is navigation evidence, not proof of a physical
+        # wall. Keep it separate so frontier search avoids the passage without
+        # drawing a false full edge in the official scoring matrix.
+        self.blocked_transitions = {}
 
     @staticmethod
     def classify(distance):
@@ -161,10 +165,27 @@ class MazeMap:
     def open_neighbors(self, tile):
         result = []
         for direction in DIRECTIONS:
-            if self.edges[tile][direction] == "open":
+            if (self.edges[tile][direction] == "open"
+                    and not self.transition_blocked(tile, direction)):
                 dx, dy = VECTORS[direction]
                 result.append(((tile[0] + dx, tile[1] + dy), direction))
         return result
+
+    def block_transition(self, tile, direction, reason):
+        """Remember an impassable passage bidirectionally, without changing map geometry."""
+        dx, dy = VECTORS[direction]
+        neighbor = (tile[0] + dx, tile[1] + dy)
+        self.blocked_transitions[(tile, direction)] = str(reason)
+        self.blocked_transitions[(neighbor, OPPOSITE[direction])] = str(reason)
+
+    def clear_transition_block(self, tile, direction):
+        dx, dy = VECTORS[direction]
+        neighbor = (tile[0] + dx, tile[1] + dy)
+        self.blocked_transitions.pop((tile, direction), None)
+        self.blocked_transitions.pop((neighbor, OPPOSITE[direction]), None)
+
+    def transition_blocked(self, tile, direction):
+        return (tile, direction) in self.blocked_transitions
 
     def edge(self, tile, direction):
         return self.edges[tile][direction]
@@ -189,7 +210,11 @@ class MazeMap:
                                 if token_tile == tile},
                 "visited": tile in self.visited,
             })
-        return {"tiles": result, "current": list(current_tile) if current_tile else None}
+        blocked = [{"x": tile[0], "y": tile[1], "direction": direction,
+                    "reason": reason}
+                   for (tile, direction), reason in self.blocked_transitions.items()]
+        return {"tiles": result, "current": list(current_tile) if current_tile else None,
+                "blocked_transitions": blocked}
 
     def submission_matrix(self):
         """Build the official (4H+1)x(4W+1) quarter-tile map matrix."""
