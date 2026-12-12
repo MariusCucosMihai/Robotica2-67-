@@ -382,6 +382,7 @@ class MazeController:
         front_close_count = 0
         partial_blocked_side_count = 0
         partial_wall_active = False
+        detour_ever_used = False
         move_goal = expected_target
         move_goal_is_center = True
         goal_cell = None
@@ -418,9 +419,8 @@ class MazeController:
                     self.maze.block_transition(
                         self.pose.tile, self.pose.heading,
                         "front obstacle timeout" if blocked else "half-wall move timeout")
-                    # A local path may have curved around partial geometry;
-                    # return to the registered GPS centre, not by wheel retrace.
-                    centered = self._return_to_center()
+                    centered = self._return_to_center(
+                        encoder_distance=(None if detour_ever_used else wheel_travel))
                     print("[motion] blocked crossing timed out; passage excluded and "
                           "returned to source centre=%s" % centered)
                     self._debug("move_timeout_blocked", readings=reading,
@@ -489,7 +489,8 @@ class MazeController:
                       "passage rejected, returning to tile centre" %
                       (bypass_side, bypass_side_distance))
                 center_target = self.pose.expected_center(self.pose.tile)
-                centered = self._return_to_center()
+                centered = self._return_to_center(
+                    encoder_distance=(None if detour_ever_used else wheel_travel))
                 position = self.hardware.position()
                 center_error = (math.hypot(position[0] - center_target[0],
                                            position[1] - center_target[1])
@@ -555,6 +556,7 @@ class MazeController:
                 wx, wz = lidar_waypoint[0] - position[0], lidar_waypoint[1] - position[1]
                 deviation = abs(vx * wz - vz * wx) / max(0.001, math.hypot(vx, vz))
             detour_needed = bool(route_available and deviation >= 0.015)
+            detour_ever_used = detour_ever_used or detour_needed
             if front_confirmed and not detour_needed:
                 target_error = (math.hypot(expected_target[0] - position[0],
                                            expected_target[1] - position[1])
@@ -571,7 +573,8 @@ class MazeController:
                 # Remember the failed passage for navigation while preserving
                 # the measured quarter-edge geometry for official scoring.
                 center_target = self.pose.expected_center(self.pose.tile)
-                centered = self._return_to_center()
+                centered = self._return_to_center(
+                    encoder_distance=(None if detour_ever_used else wheel_travel))
                 position = self.hardware.position()
                 center_error = None
                 if center_target is not None and position is not None:
