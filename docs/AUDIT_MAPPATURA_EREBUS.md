@@ -8,7 +8,7 @@ La matrice ha `(4H+1) × (4W+1)` celle: celle interne dei quattro quarter-tile, 
 
 | Elemento | Codice regole | Stato nel codice attuale |
 |---|---:|---|
-| Parete | `1` | Parziale: edge categoriale `wall` disegna **tutti e 5** i campioni del lato; non c'è geometria segmentata per mezze pareti, tratti o vertici. Un urto frontale prima del centro forza la parete del bordo e può confondere cubo/interior obstacle con muro. |
+| Parete | `1` | In lavorazione: il grafo di navigazione mantiene `wall/open/hole/unknown`; la matrice separata raccoglie i cinque campioni del bordo dalle letture individuali dei sensori durante il movimento e dal GPS. Una chiusura del grafo da ToF non colora più automaticamente tutto il bordo. Copertura dei segmenti/vertici ancora da calibrare in Webots, quindi mezze pareti e curve non sono ancora validate. |
 | Tile vuota/void, celle senza elemento | `0` | Default corretto, ma bounds derivati dalle sole tile visitate/classificate possono tagliare il maze. Void non va inventato come muro. |
 | Buco | `2` | Rilevamento colore e registrazione tile/edge presenti; calibrazione e posizione devono restare coerenti con il sensore frontale. |
 | Swamp | `3` | Classificazione colore esplicita, ma variabilità illuminazione e marroni diversi restano da verificare. |
@@ -31,9 +31,9 @@ La matrice ha `(4H+1) × (4W+1)` celle: celle interne dei quattro quarter-tile, 
 
 ## Problema specifico: mezza parete e ostacolo centrale
 
-`MazeMap.edges[tile][direction]` memorizza un solo stato per lato. `submission_matrix()` scrive `1` sull'intero segmento di cinque celle quando lo stato è `wall`. Questo non può codificare una parete che copre solo un tratto di un lato, né una parete interna. La foto mostra geometrie di parete che finiscono a metà tile e blocchi isolati: una misura frontale ravvicinata non basta a decidere che si tratti dell'intero edge.
+`MazeMap.edges[tile][direction]` memorizza ancora un solo stato per lato per la pianificazione; `wall_segments` è un livello geometrico separato con cinque posizioni per lato. I campioni sono proiettati usando la posa GPS e la coordinata locale della tile. Un ostacolo rilevato dal fronte blocca l'arco per ripianificare, ma non viene disegnato come muro intero. Il modello di proiezione non è ancora calibrato per ogni sensore/rotazione e va confrontato con mondi noti prima di fidarsi del punteggio.
 
-Per il cubo interno, le regole mostrano `x` ai centri delle quattro quarter-tile interne della tile, non `1` sul bordo. Serve localizzare l'ostacolo rispetto alla tile e distinguere un blocco interno da un edge wall con camera/distanze e posa GPS. Il codice `x` è già emesso dal costruttore matrice se il terreno viene impostato a `obstacle`, ma nessun rilevatore lo imposta oggi.
+Per il cubo interno, le regole mostrano `x` ai centri delle quattro quarter-tile interne della tile, non `1` sul bordo. Serve localizzare l'ostacolo rispetto alla tile e distinguere un blocco interno da un edge wall con camera/distanze e posa GPS. Il codice `x` è già emesso dal costruttore matrice se il terreno viene impostato a `obstacle`, ma nessun rilevatore lo imposta oggi. Il movimento si ferma e rientra al centro dell'ultima tile sicura quando entrambi i ToF frontali concordano; non dichiara quel passaggio come completato.
 
 ## Interventi necessari, in ordine
 

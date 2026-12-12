@@ -1,5 +1,7 @@
 """Discrete tile pose plus GPS distance checks for one-tile movements."""
 
+import math
+
 from config import TILE_SIZE_M
 
 
@@ -46,12 +48,23 @@ class TilePose:
         tile = self.tile if tile is None else tile
         # Map east/north axes rotate with the robot's initial yaw. GPS yaw=0
         # points along -z; positive yaw turns left.
-        import math
         yaw = getattr(self, "start_yaw", 0.0)
         east_x, east_z = math.cos(yaw), -math.sin(yaw)
         north_x, north_z = -math.sin(yaw), -math.cos(yaw)
         return (self.start_center[0] + TILE_SIZE_M * (tile[0] * east_x + tile[1] * north_x),
                 self.start_center[1] + TILE_SIZE_M * (tile[0] * east_z + tile[1] * north_z))
+
+    def tile_local_offset(self, gps_position, tile=None):
+        """Return east/north metres from a tile centre in the map frame."""
+        if gps_position is None:
+            return 0.0, 0.0
+        tile = self.tile if tile is None else tile
+        center = self.expected_center(tile)
+        dx, dz = gps_position[0] - center[0], gps_position[1] - center[1]
+        yaw = getattr(self, "start_yaw", 0.0)
+        east = (math.cos(yaw), -math.sin(yaw))
+        north = (-math.sin(yaw), -math.cos(yaw))
+        return dx * east[0] + dz * east[1], dx * north[0] + dz * north[1]
 
     def moved_distance(self, gps_position):
         if self.move_start is None or gps_position is None:

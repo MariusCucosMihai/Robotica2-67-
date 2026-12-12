@@ -8,7 +8,6 @@ from pathlib import Path
 from config import (CENTER_TOLERANCE_M, DRIVE_SPEED,
                     GPS_LINE_HOLD_GAIN, MAX_GPS_LINE_CORRECTION,
                     MOVE_SLOWDOWN_DISTANCE_M, OBSTACLE_CENTER_TOLERANCE_M,
-                    OBSTACLE_TILE_ARRIVAL_TOLERANCE_M,
                     FLOOR_SAMPLE_INTERVAL_S,
                     HEADING_HOLD_GAIN, MAX_HEADING_CORRECTION,
                     MOVE_TIMEOUT_S, RETURN_SPEED,
@@ -385,18 +384,32 @@ class MazeController:
                                 abs(wheel_now[1] - wheel_start[1]))
             if self.hardware.time() - start_time > MOVE_TIMEOUT_S:
                 self.hardware.stop()
-                # A timeout is a failed attempt, not the end of exploration.
-                # Keep the robot where it stopped and let the map planner try
-                # another frontier edge on the next control cycle.
-                if reading := self.sensors.read():
-                    if reading["front"] is not None and reading["front"] <= 0.10:
-                        self.maze.set_edge(self.pose.tile, self.pose.heading, "wall")
+                reading = self.sensors.read()
+                self.maze.record_sensor_geometry(
+                    self.pose.tile, self.pose.heading, reading,
+                    self.hardware.position(), self.pose)
+                left = reading.get("front_left")
+                right = reading.get("front_right")
+                blocked = (left is not None and right is not None
+                           and left <= 0.12 and right <= 0.12)
+                if blocked:
+                    self.maze.set_edge(self.pose.tile, self.pose.heading,
+                                       "wall")
+                    centered = self._return_to_center(
+                        forward=False, encoder_distance=wheel_travel)
+                    print("[motion] timed-out blocked crossing; returned to source centre=%s" %
+                          centered)
+                    self._debug("move_timeout_blocked", readings=reading,
+                                distance=round(distance, 4), wheels=(0.0, 0.0), force=True)
+                    return centered
                 print("[motion] one-tile move timed out at %.3f m; replanning" % distance)
                 self._debug("move_timeout", readings=reading, distance=round(distance, 4),
                             wheels=(0.0, 0.0), force=True)
-                return True
+                return False
             # Abort if a front sensor detects a close wall while crossing.
             reading = self.sensors.read()
+            self.maze.record_sensor_geometry(
+                self.pose.tile, self.pose.heading, reading, position, self.pose)
             rgb, terrain = self._floor_sample()
             if rgb is not None and terrain != "swamp" and self.floor_sensor.is_hole(rgb):
                 self.hardware.stop()
@@ -422,53 +435,39 @@ class MazeController:
                 reading["front"] is not None and reading["front"] <= 0.07
                 and front_left is not None and front_right is not None
                 and front_left <= 0.12 and front_right <= 0.12)
-            obstacle_at_target = False
             if front_confirmed:
                 target_error = (math.hypot(expected_target[0] - position[0],
                                            expected_target[1] - position[1])
                                 if position is not None else None)
-                if (target_error is not None
-                        and target_error <= OBSTACLE_TILE_ARRIVAL_TOLERANCE_M):
-                    # The forward ToFs have a broad field of view and may see
-                    # side walls at a junction. If GPS says the robot reached
-                    # the next grid centre, accept the crossing and inspect
-                    # that tile instead of falsely closing this edge/backing up.
-                    obstacle_at_target = True
-                    self.hardware.stop()
-                    print("[motion] front ToF saw a nearby wall at the next tile "
-                          "centre (error=%.3f m); accepting arrival" % target_error)
-                else:
-                    self.hardware.stop()
-                    print("[motion] front obstacle at %.3f m; FL=%.3f FR=%.3f; "
-                          "returning to current tile centre" % (
-                              distance, reading.get("front_left") or -1.0,
-                              reading.get("front_right") or -1.0))
-                    # Only a stop well before the destination centre proves
-                    # this edge blocked; a late ToF reading alone is ambiguous.
-                    self.maze.set_edge(self.pose.tile, self.pose.heading,
-                                       "wall", force=True)
-                    center_target = self.pose.expected_center(self.pose.tile)
-                    centered = self._return_to_center(
-                        forward=False, encoder_distance=wheel_travel)
-                    position = self.hardware.position()
-                    center_error = None
-                    if center_target is not None and position is not None:
-                        center_error = math.hypot(position[0] - center_target[0],
-                                                  position[1] - center_target[1])
-                    print("[motion] current tile centre gps=%s error=%s status=%s" % (
-                        position, None if center_error is None else round(center_error, 4),
-                        "ok" if centered else "timeout"))
-                    self._debug("obstacle_stop", readings=reading, rgb=rgb, terrain=terrain,
-                                distance=round(distance, 4), wheels=(0.0, 0.0),
-                                gps_target=center_target, center_error=center_error, force=True)
-                    return centered
+                self.hardware.stop()
+                print("[motion] front obstacle at %.3f m; FL=%.3f FR=%.3f "
+                      "target_error=%s; returning to last safe tile centre" % (
+                          distance, front_left, front_right,
+                          None if target_error is None else round(target_error, 3)))
+                # A close return never counts as tile arrival. It may be a
+                # boundary wall, half-wall or internal obstacle, so block the
+                # navigation transition while geometry is recorded separately.
+                self.maze.set_edge(self.pose.tile, self.pose.heading,
+                                   "wall")
+                center_target = self.pose.expected_center(self.pose.tile)
+                centered = self._return_to_center(
+                    forward=False, encoder_distance=wheel_travel)
+                position = self.hardware.position()
+                center_error = None
+                if center_target is not None and position is not None:
+                    center_error = math.hypot(position[0] - center_target[0],
+                                              position[1] - center_target[1])
+                print("[motion] last safe tile centre gps=%s error=%s status=%s" % (
+                    position, None if center_error is None else round(center_error, 4),
+                    "ok" if centered else "timeout"))
+                self._debug("obstacle_stop", readings=reading, rgb=rgb, terrain=terrain,
+                            distance=round(distance, 4), wheels=(0.0, 0.0),
+                            gps_target=center_target, center_error=center_error, force=True)
+                return centered
             gps_error = (math.hypot(expected_target[0] - position[0],
                                     expected_target[1] - position[1])
                          if position is not None else None)
-            reached_center = (gps_error is not None and (
-                gps_error <= CENTER_TOLERANCE_M
-                or (obstacle_at_target
-                    and gps_error <= OBSTACLE_TILE_ARRIVAL_TOLERANCE_M)))
+            reached_center = gps_error is not None and gps_error <= CENTER_TOLERANCE_M
             if reached_center:
                 self.hardware.stop()
                 self._floor_sample(force=True)  # arrived at the new tile
@@ -479,7 +478,9 @@ class MazeController:
                 self.pose.advance_tile()
                 # Completing the crossing is direct evidence that this edge
                 # is traversable, even if its ToF readings were inconclusive.
-                self.maze.set_edge(arrived_from, self.pose.heading, "open")
+                # A completed physical crossing is stronger evidence than a
+                # previous range-only wall classification.
+                self.maze.set_edge(arrived_from, self.pose.heading, "open", force=True)
                 final_position = self.hardware.position()
                 final_error = None
                 if expected_target is not None and final_position is not None:
@@ -504,12 +505,12 @@ class MazeController:
                           self.pose.tile, final_position, expected_target,
                           None if final_error is None else round(final_error, 4),
                           None if wheel_travel is None else tuple(round(v, 4) for v in wheel_travel),
-                          "gps_obstacle_center" if obstacle_at_target else "gps"))
+                          "gps"))
                 self._debug("tile_complete", readings=reading, rgb=rgb, terrain=terrain,
                             distance=round(distance, 4), wheels=(0.0, 0.0),
                             gps_target=expected_target, center_error=final_error,
                             wheel_travel=wheel_travel,
-                            completion=("gps_obstacle_center" if obstacle_at_target else "gps"),
+                            completion="gps",
                             force=True)
                 self._write_map()
                 return True
@@ -583,6 +584,9 @@ class MazeController:
             if readings is None:
                 self.hardware.stop()
                 return
+            self.maze.record_sensor_geometry(
+                self.pose.tile, self.pose.heading, readings,
+                self.hardware.position(), self.pose)
             self.maze.observe(self.pose.tile, self.pose.heading, readings)
             self._inspect_wall_tokens()
             rgb, terrain = self._floor_sample(force=True)
@@ -618,6 +622,9 @@ class MazeController:
             if turn_readings is None:
                 self.hardware.stop()
                 return
+            self.maze.record_sensor_geometry(
+                self.pose.tile, self.pose.heading, turn_readings,
+                self.hardware.position(), self.pose)
             self.maze.observe(self.pose.tile, self.pose.heading, turn_readings)
             turn_rgb, turn_terrain = self._floor_sample(force=True)
             if turn_terrain != "swamp" and self.floor_sensor.is_hole(turn_rgb):

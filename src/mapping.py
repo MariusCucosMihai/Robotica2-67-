@@ -2,7 +2,7 @@
 
 from collections import defaultdict
 
-from config import OPEN_DISTANCE_M, WALL_DISTANCE_M
+from config import OPEN_DISTANCE_M, TILE_SIZE_M, WALL_DISTANCE_M
 from localization import DIRECTIONS, VECTORS
 
 
@@ -14,6 +14,10 @@ class MazeMap:
         self.visited = set()
         self.terrain = defaultdict(lambda: "unknown")
         self.edges = defaultdict(lambda: {direction: "unknown" for direction in DIRECTIONS})
+        # Navigation edges answer whether a tile transition is safe. Geometry
+        # is stored separately as the five quarter-grid wall samples on each
+        # side, so a blocked transition never paints an entire side by itself.
+        self.wall_segments = defaultdict(set)
         self.wall_tokens = defaultdict(set)
 
     @staticmethod
@@ -65,6 +69,34 @@ class MazeMap:
     def set_terrain(self, tile, terrain):
         self.terrain[tile] = terrain
 
+    def record_wall_segment(self, tile, direction, index):
+        if direction not in DIRECTIONS or not 0 <= index <= 4:
+            return
+        self.wall_segments[(tile, direction)].add(int(index))
+
+    def record_sensor_geometry(self, tile, heading, readings, position, pose):
+        """Project close cardinal sensor returns onto quarter-edge samples."""
+        if position is None:
+            return
+        directions = {
+            "front_left": heading, "front_right": heading,
+            "left_front": pose.relative_direction("left"),
+            "left_rear": pose.relative_direction("left"),
+            "right_front": pose.relative_direction("right"),
+            "right_rear": pose.relative_direction("right"),
+            "back": pose.relative_direction("back"),
+        }
+        for sensor, direction in directions.items():
+            distance = readings.get(sensor)
+            if distance is None or distance > WALL_DISTANCE_M:
+                continue
+            offset_east, offset_north = pose.tile_local_offset(position, tile)
+            # Horizontal edges are divided left-to-right; vertical edges
+            # bottom-to-top. The fifth sample is the far endpoint vertex.
+            along = offset_east if direction in ("north", "south") else offset_north
+            index = round((along + TILE_SIZE_M / 2) / (TILE_SIZE_M / 4))
+            self.record_wall_segment(tile, direction, max(0, min(4, index)))
+
     def add_wall_token(self, tile, direction, code):
         """Record a confirmed token on a cardinal wall of a tile."""
         if code not in {"H", "S", "U", "F", "P", "C", "O"}:
@@ -105,6 +137,9 @@ class MazeMap:
                 "terrain": self.terrain[tile],
                 "current": tile == current_tile,
                 "edges": dict(self.edges[tile]),
+                "wall_segments": {direction: sorted(indices)
+                                  for (segment_tile, direction), indices in self.wall_segments.items()
+                                  if segment_tile == tile},
                 "wall_tokens": {direction: "".join(sorted(codes))
                                 for (token_tile, direction), codes in self.wall_tokens.items()
                                 if token_tile == tile},
@@ -133,16 +168,20 @@ class MazeMap:
         for tile in mapped_tiles:
             x, y = tile
             c, r = (x - min_x) * 4, (max_y - y) * 4
-            # A wall occupies the complete tile edge; open edges remain 0.
-            for direction, cells in {
-                "north": ((r, cc) for cc in range(c, c + 5)),
-                "south": ((r + 4, cc) for cc in range(c, c + 5)),
-                "west": ((rr, c) for rr in range(r, r + 5)),
-                "east": ((rr, c + 4) for rr in range(r, r + 5)),
-            }.items():
-                if self.edges[tile][direction] == "wall":
-                    for rr, cc in cells:
-                        matrix[rr][cc] = "1"
+            # Draw only wall samples supported by physical sensor evidence.
+            # A navigation-blocked edge alone is not evidence that all five
+            # quarter-grid cells are occupied by a wall.
+            for direction in DIRECTIONS:
+                for index in self.wall_segments.get((tile, direction), ()):
+                    if direction == "north":
+                        rr, cc = r, c + index
+                    elif direction == "south":
+                        rr, cc = r + 4, c + index
+                    elif direction == "west":
+                        rr, cc = r + 4 - index, c
+                    else:
+                        rr, cc = r + 4 - index, c + 4
+                    matrix[rr][cc] = "1"
                 token_codes = self.wall_tokens.get((tile, direction), set())
                 if token_codes:
                     token_cell = {
