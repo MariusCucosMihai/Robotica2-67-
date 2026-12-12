@@ -55,7 +55,10 @@ class DistanceSensors:
         raw = {}
         for key, sensor in self.devices.items():
             value = sensor.getValue()
-            if value is None or not math.isfinite(value) or value < 0.012:
+            # A zero-distance return is a real, urgent obstacle/contact
+            # reading. Treating every value below 12 mm as missing erased
+            # exactly the closest readings needed to stop before half-walls.
+            if value is None or not math.isfinite(value) or value < 0.0:
                 self.filtered[key] = None
                 raw[key] = None
                 continue

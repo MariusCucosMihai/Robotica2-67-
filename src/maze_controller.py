@@ -6,6 +6,8 @@ import statistics
 from pathlib import Path
 
 from config import (CENTER_TOLERANCE_M, DRIVE_SPEED,
+                    FRONT_STOP_CONFIRMATIONS, FRONT_STOP_DISTANCE_M,
+                    FRONT_STOP_HARD_DISTANCE_M,
                     GPS_LINE_HOLD_GAIN, MAX_GPS_LINE_CORRECTION,
                     MOVE_SLOWDOWN_DISTANCE_M, OBSTACLE_CENTER_TOLERANCE_M,
                     FLOOR_SAMPLE_INTERVAL_S,
@@ -368,6 +370,7 @@ class MazeController:
             self.hardware.yaw() or 0.0))
         self._debug("move_start", distance=0.0, wheels=(0.0, 0.0),
                     gps_target=expected_target, wheel_travel=(0.0, 0.0), force=True)
+        front_close_count = 0
         target_yaw = None
         if self.north_yaw is not None:
             target_yaw = self.north_yaw - self.pose.heading_index * TURN_ANGLE_RAD
@@ -390,11 +393,11 @@ class MazeController:
                     self.hardware.position(), self.pose)
                 left = reading.get("front_left")
                 right = reading.get("front_right")
-                blocked = (left is not None and right is not None
-                           and left <= 0.12 and right <= 0.12)
+                blocked = any(value is not None and value <= FRONT_STOP_DISTANCE_M
+                              for value in (left, right))
                 if blocked:
                     self.maze.set_edge(self.pose.tile, self.pose.heading,
-                                       "wall")
+                                       "wall", force=True)
                     centered = self._return_to_center(
                         forward=False, encoder_distance=wheel_travel)
                     print("[motion] timed-out blocked crossing; returned to source centre=%s" %
@@ -431,16 +434,21 @@ class MazeController:
                 return returned
             front_left = reading.get("front_left")
             front_right = reading.get("front_right")
+            close_front = [value for value in (front_left, front_right)
+                           if value is not None and value <= FRONT_STOP_DISTANCE_M]
+            front_close_count = front_close_count + 1 if close_front else 0
+            # Either straight-ahead sensor can be the only one intercepted by
+            # a half-wall. Stop immediately for an extremely close return;
+            # otherwise require two consecutive samples from either sensor.
             front_confirmed = (
-                reading["front"] is not None and reading["front"] <= 0.07
-                and front_left is not None and front_right is not None
-                and front_left <= 0.12 and front_right <= 0.12)
+                any(value <= FRONT_STOP_HARD_DISTANCE_M for value in close_front)
+                or front_close_count >= FRONT_STOP_CONFIRMATIONS)
             if front_confirmed:
                 target_error = (math.hypot(expected_target[0] - position[0],
                                            expected_target[1] - position[1])
                                 if position is not None else None)
                 self.hardware.stop()
-                print("[motion] front obstacle at %.3f m; FL=%.3f FR=%.3f "
+                print("[motion] front obstacle at %.3f m; FL=%s FR=%s "
                       "target_error=%s; returning to last safe tile centre" % (
                           distance, front_left, front_right,
                           None if target_error is None else round(target_error, 3)))
@@ -448,7 +456,7 @@ class MazeController:
                 # boundary wall, half-wall or internal obstacle, so block the
                 # navigation transition while geometry is recorded separately.
                 self.maze.set_edge(self.pose.tile, self.pose.heading,
-                                   "wall")
+                                   "wall", force=True)
                 center_target = self.pose.expected_center(self.pose.tile)
                 centered = self._return_to_center(
                     forward=False, encoder_distance=wheel_travel)
