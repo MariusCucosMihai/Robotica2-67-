@@ -8,7 +8,9 @@ from pathlib import Path
 from config import (CENTER_TOLERANCE_M, DRIVE_SPEED,
                     FRONT_STOP_CONFIRMATIONS, FRONT_STOP_DISTANCE_M,
                     FRONT_STOP_HARD_DISTANCE_M,
+                    HALF_WALL_CREEP_SPEED,
                     GPS_LINE_HOLD_GAIN, MAX_GPS_LINE_CORRECTION,
+                    OPEN_DISTANCE_M,
                     MOVE_SLOWDOWN_DISTANCE_M, OBSTACLE_CENTER_TOLERANCE_M,
                     FLOOR_SAMPLE_INTERVAL_S,
                     HEADING_HOLD_GAIN, MAX_HEADING_CORRECTION,
@@ -371,6 +373,7 @@ class MazeController:
         self._debug("move_start", distance=0.0, wheels=(0.0, 0.0),
                     gps_target=expected_target, wheel_travel=(0.0, 0.0), force=True)
         front_close_count = 0
+        partial_wall_active = False
         target_yaw = None
         if self.north_yaw is not None:
             target_yaw = self.north_yaw - self.pose.heading_index * TURN_ANGLE_RAD
@@ -393,8 +396,12 @@ class MazeController:
                     self.hardware.position(), self.pose)
                 left = reading.get("front_left")
                 right = reading.get("front_right")
-                blocked = any(value is not None and value <= FRONT_STOP_DISTANCE_M
-                              for value in (left, right))
+                blocked = (
+                    (left is not None and right is not None
+                     and left <= FRONT_STOP_DISTANCE_M
+                     and right <= FRONT_STOP_DISTANCE_M)
+                    or any(value is not None and value <= FRONT_STOP_HARD_DISTANCE_M
+                           for value in (left, right)))
                 if blocked:
                     self.maze.set_edge(self.pose.tile, self.pose.heading,
                                        "wall", force=True)
@@ -434,14 +441,27 @@ class MazeController:
                 return returned
             front_left = reading.get("front_left")
             front_right = reading.get("front_right")
-            close_front = [value for value in (front_left, front_right)
-                           if value is not None and value <= FRONT_STOP_DISTANCE_M]
-            front_close_count = front_close_count + 1 if close_front else 0
-            # Either straight-ahead sensor can be the only one intercepted by
-            # a half-wall. Stop immediately for an extremely close return;
-            # otherwise require two consecutive samples from either sensor.
+            left_close = (front_left is not None
+                          and front_left <= FRONT_STOP_DISTANCE_M)
+            right_close = (front_right is not None
+                           and front_right <= FRONT_STOP_DISTANCE_M)
+            both_front_close = left_close and right_close
+            front_close_count = front_close_count + 1 if both_front_close else 0
+            partial_front = (
+                (left_close and (front_right is None
+                                 or front_right >= OPEN_DISTANCE_M))
+                or (right_close and (front_left is None
+                                     or front_left >= OPEN_DISTANCE_M)))
+            if partial_front and not partial_wall_active:
+                print("[motion] half-wall FL=%s FR=%s; recording partial edge and "
+                      "continuing toward tile centre" % (front_left, front_right))
+            partial_wall_active = partial_front
+            # A single ray is evidence for a partial wall, not a blocked tile
+            # transition. Only two forward rays agreeing, or near-contact on
+            # either ray, invokes the stop-and-retrace recovery.
             front_confirmed = (
-                any(value <= FRONT_STOP_HARD_DISTANCE_M for value in close_front)
+                any(value is not None and value <= FRONT_STOP_HARD_DISTANCE_M
+                    for value in (front_left, front_right))
                 or front_close_count >= FRONT_STOP_CONFIRMATIONS)
             if front_confirmed:
                 target_error = (math.hypot(expected_target[0] - position[0],
@@ -529,6 +549,8 @@ class MazeController:
             base_speed = min(DRIVE_SPEED,
                              max(0.55, DRIVE_SPEED * min(1.0,
                                  remaining / MOVE_SLOWDOWN_DISTANCE_M)))
+            if partial_front:
+                base_speed = min(base_speed, HALF_WALL_CREEP_SPEED)
             left_speed = right_speed = base_speed
             correction = 0.0
             # GPS cross-track feedback keeps the chassis on the line joining

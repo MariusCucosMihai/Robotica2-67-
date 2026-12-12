@@ -8,7 +8,7 @@ La matrice ha `(4H+1) × (4W+1)` celle: celle interne dei quattro quarter-tile, 
 
 | Elemento | Codice regole | Stato nel codice attuale |
 |---|---:|---|
-| Parete | `1` | In lavorazione: il grafo di navigazione mantiene `wall/open/hole/unknown`; la matrice separata raccoglie i cinque campioni del bordo dalle letture individuali dei sensori durante il movimento e dal GPS. Una chiusura del grafo da ToF non colora più automaticamente tutto il bordo. Copertura dei segmenti/vertici ancora da calibrare in Webots, quindi mezze pareti e curve non sono ancora validate. Nel movimento il singolo frontale rileva una mezza parete; la classificazione del lato resta separata. |
+| Parete | `1` | In lavorazione: il grafo di navigazione mantiene `wall/open/hole/unknown`; la matrice separata raccoglie i cinque campioni del bordo dalle letture individuali dei sensori durante il movimento e dal GPS. Se i due frontali discordano, la proiezione registra il mezzo bordo visto dal sensore singolo e il movimento continua più piano; il passaggio resta esplorabile. Due frontali concordi chiudono il passaggio per la navigazione. Copertura dei segmenti/vertici da validare in Webots. |
 | Tile vuota/void, celle senza elemento | `0` | Default corretto, ma bounds derivati dalle sole tile visitate/classificate possono tagliare il maze. Void non va inventato come muro. |
 | Buco | `2` | Rilevamento colore e registrazione tile/edge presenti; calibrazione e posizione devono restare coerenti con il sensore frontale. |
 | Swamp | `3` | Classificazione colore esplicita, ma variabilità illuminazione e marroni diversi restano da verificare. |

@@ -95,7 +95,37 @@ class MazeMap:
             # bottom-to-top. The fifth sample is the far endpoint vertex.
             along = offset_east if direction in ("north", "south") else offset_north
             index = round((along + TILE_SIZE_M / 2) / (TILE_SIZE_M / 4))
+            if sensor in ("front_left", "front_right"):
+                # The two forward ToFs are parallel and laterally separated.
+                # Preserve which quarter of the edge saw the wall instead of
+                # collapsing an asymmetric return onto a complete edge.
+                dx, dy = VECTORS[heading]
+                left_vector = (-dy, dx)
+                edge_axis = (1, 0) if direction in ("north", "south") else (0, 1)
+                left_is_positive = left_vector[0] * edge_axis[0] + left_vector[1] * edge_axis[1] > 0
+                if sensor == "front_left":
+                    index = 3 if left_is_positive else 1
+                else:
+                    index = 1 if left_is_positive else 3
             self.record_wall_segment(tile, direction, max(0, min(4, index)))
+
+            if sensor in ("front_left", "front_right"):
+                other = readings.get("front_right" if sensor == "front_left"
+                                     else "front_left")
+                if (distance <= WALL_DISTANCE_M
+                        and (other is None or other >= OPEN_DISTANCE_M)):
+                    # The parallel rays disagree: represent the observed
+                    # half-edge, including its endpoint and centre vertex.
+                    half = range(0, 3) if index < 2 else range(2, 5)
+                    for segment in half:
+                        self.record_wall_segment(tile, direction, segment)
+
+        front_left = readings.get("front_left")
+        front_right = readings.get("front_right")
+        if (front_left is not None and front_right is not None
+                and front_left <= WALL_DISTANCE_M and front_right <= WALL_DISTANCE_M):
+            # Both parallel rays see the wall: retain the middle sample too.
+            self.record_wall_segment(tile, heading, 2)
 
     def add_wall_token(self, tile, direction, code):
         """Record a confirmed token on a cardinal wall of a tile."""
