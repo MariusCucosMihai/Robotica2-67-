@@ -37,9 +37,6 @@ def classify_floor(rgb):
         return "orange passage"
     if red > 45 and red > max(green, blue) * 1.55:
         return "red passage"
-    if red > 45 and green > red * 1.3 and blue > red * 1.3:
-        return "contact tile"
-
     # Erebus documents checkpoint and normal floor as too similar to reliably
     # separate without world-specific calibration.
     return "floor"

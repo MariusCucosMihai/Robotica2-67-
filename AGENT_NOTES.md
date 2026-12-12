@@ -14,7 +14,7 @@ Sorgente modulare in `src/`; `src/robot0Controller.py` è un bundle generato da 
 - `src/maze_controller.py` acquisisce cinque frame delle camere laterali mentre è fermo al centro tile e stampa ipotesi ripetute con `[tokens]`.
 - Bundle `src/robot0Controller.py` rigenerato dopo queste modifiche.
 
-Queste rilevazioni **non sono ancora collegate alla mappa finale**. La stima faccine è a bassa confidenza e il codice dei target concentrici è un primo tentativo non convalidato. Non descriverle come riconoscimento affidabile o completato. Verificare `git status` prima di editare: non sovrascrivere o scartare queste modifiche.
+Queste rilevazioni sono ora collegate in via sperimentale alla mappa finale: `maze_controller.py` richiede la stessa ipotesi su più frame e `mapping.py` salva il codice sul bordo corrispondente e nello snapshot. La posizione viene forzata al centro del bordo; non è calibrata lungo il muro. La stima faccine è euristica a bassa affidabilità e i target concentrici non sono convalidati. Non descriverle come riconoscimento affidabile o completato. Il piano ML è in `docs/PIANO_ML_SMILEY.md`. Verificare `git status` prima di editare: non sovrascrivere o scartare le modifiche locali.
 
 ## Riconoscimento token: requisiti
 
@@ -60,3 +60,9 @@ Il build aggiorna `src/robot0Controller.py` e il controller upload in `erebus-26
 ## Ultimo commit noto
 
 `a867abe Riporta il robot alla tile iniziale` (push completato). Seguito da modifiche locali al riconoscitore descritte sopra.
+
+## Audit completo della matrice
+
+Leggere `docs/AUDIT_MAPPATURA_EREBUS.md` prima di intervenire sul mapping. Punto critico: `MazeMap.edges` è un solo enum per lato e `submission_matrix()` scrive tutte le cinque celle del bordo come `1`; quindi pareti parziali/mezze pareti non sono rappresentabili. Una collisione frontale può essere un cubo interno; `x` è codificabile ma nessun rilevatore lo produce. Mancano `*` per Area 4, vertici/curve e classificazione checkpoint. Il classificatore non deve emettere un codice inventato per le tile di contatto: le regole v26 non ne definiscono uno. Non alterare la navigazione collaudata mentre si aggiunge una geometry map quarter-tile separata.
+
+Piano smiley ML: `docs/PIANO_ML_SMILEY.md`. Il recente token detector è un prototipo, con mappatura token soltanto centrale e da calibrare; verificare sempre il working tree prima di sovrascrivere.

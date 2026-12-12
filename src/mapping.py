@@ -14,6 +14,7 @@ class MazeMap:
         self.visited = set()
         self.terrain = defaultdict(lambda: "unknown")
         self.edges = defaultdict(lambda: {direction: "unknown" for direction in DIRECTIONS})
+        self.wall_tokens = defaultdict(set)
 
     @staticmethod
     def classify(distance):
@@ -64,6 +65,13 @@ class MazeMap:
     def set_terrain(self, tile, terrain):
         self.terrain[tile] = terrain
 
+    def add_wall_token(self, tile, direction, code):
+        """Record a confirmed token on a cardinal wall of a tile."""
+        if code not in {"H", "S", "U", "F", "P", "C", "O"}:
+            return False
+        self.wall_tokens[(tile, direction)].add(code)
+        return True
+
     @staticmethod
     def neighbor(tile, direction):
         dx, dy = VECTORS[direction]
@@ -97,6 +105,9 @@ class MazeMap:
                 "terrain": self.terrain[tile],
                 "current": tile == current_tile,
                 "edges": dict(self.edges[tile]),
+                "wall_tokens": {direction: "".join(sorted(codes))
+                                for (token_tile, direction), codes in self.wall_tokens.items()
+                                if token_tile == tile},
                 "visited": tile in self.visited,
             })
         return {"tiles": result, "current": list(current_tile) if current_tile else None}
@@ -111,6 +122,7 @@ class MazeMap:
         mapped_tiles = self.visited | {
             tile for tile, terrain in self.terrain.items() if terrain != "unknown"
         }
+        mapped_tiles |= {tile for tile, _ in self.wall_tokens}
         min_x = min(x for x, _ in mapped_tiles)
         max_x = max(x for x, _ in mapped_tiles)
         min_y = min(y for _, y in mapped_tiles)
@@ -131,11 +143,18 @@ class MazeMap:
                 if self.edges[tile][direction] == "wall":
                     for rr, cc in cells:
                         matrix[rr][cc] = "1"
+                token_codes = self.wall_tokens.get((tile, direction), set())
+                if token_codes:
+                    token_cell = {
+                        "north": (r, c + 2), "south": (r + 4, c + 2),
+                        "west": (r + 2, c), "east": (r + 2, c + 4),
+                    }[direction]
+                    matrix[token_cell[0]][token_cell[1]] = "".join(sorted(token_codes))
             code = {"hole": "2", "swamp": "3", "checkpoint": "4",
                     "start": "5", "obstacle": "x", "blue passage": "b",
                     "yellow passage": "y", "green passage": "g",
                     "purple passage": "p", "orange passage": "o",
-                    "red passage": "r", "contact tile": "k"}.get(self.terrain[tile])
+                    "red passage": "r"}.get(self.terrain[tile])
             if code:
                 for rr in (r + 1, r + 3):
                     for cc in (c + 1, c + 3):
@@ -167,7 +186,7 @@ class MazeMap:
                     "start": "S", "floor": ".", "swamp": "W", "hole": "H",
                     "blue passage": "B", "purple passage": "P", "red passage": "R",
                     "green passage": "G", "yellow passage": "Y", "orange passage": "O",
-                    "contact tile": "C", "unknown": "?",
+                    "unknown": "?",
                 }
                 mark = "@" if tile == current_tile else symbols.get(self.terrain[tile], ".")
                 body += west + " " + mark + " " + east

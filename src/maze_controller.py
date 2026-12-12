@@ -161,12 +161,28 @@ class MazeController:
             if len(observations) < 2:
                 continue
             item = max(observations, key=lambda value: value["confidence"])
+            minimum_confidence = 0.60 if item["kind"] == "face_candidate" else 0.70
+            if item["confidence"] < minimum_confidence:
+                # The OpenCV face heuristic is exploratory only. Keep the
+                # hypothesis in diagnostics, but never let a weak guess lower
+                # official map correctness.
+                print("[tokens] unconfirmed %s candidate=%s confidence=%.2f" %
+                      (item["kind"], item.get("face", item.get("code")),
+                       item["confidence"]))
+                continue
+            side = "left" if camera == "camera_left" else "right"
+            direction = self.pose.relative_direction(side)
+            # The wall token is centred on the wall; its matrix slot is thus
+            # the middle edge cell. Later camera calibration may refine this
+            # to the nearer quarter-wall cell for off-centre detections.
+            self.maze.add_wall_token(self.pose.tile, direction, code)
             print("[tokens] tile=%s camera=%s type=%s code=%s face=%s rings=%s "
                   "center=%s radius=%s confidence=%.2f" % (
                       self.pose.tile, camera, item["kind"], code,
                       item.get("face"), item.get("rings"), item["center"],
                       item["radius"], item["confidence"]))
             self.detected_wall_tokens[(self.pose.tile, camera, code)] = item
+        self._write_map()
 
     def _turn(self, left):
         start_yaw = self.hardware.yaw()

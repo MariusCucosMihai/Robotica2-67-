@@ -74,16 +74,22 @@ def _sample_ring_code(image, cx, cy, radius):
     """Read five concentric bands and apply the official sum-to-code table."""
     height, width = image.shape[:2]
     rings = []
+    confidences = []
     for fraction in (0.0, 0.3, 0.5, 0.7, 0.9):
         x, y = int(round(cx + fraction * radius)), int(round(cy))
         if not (0 <= x < width and 0 <= y < height):
-            return None, None
+            return None, None, 0.0
         pixel = image[y, x].astype(float)
-        color = min(RING_COLORS, key=lambda key: np.linalg.norm(
-            np.asarray(RING_COLORS[key], dtype=float) - pixel))
+        distances = {key: np.linalg.norm(np.asarray(value, dtype=float) - pixel)
+                     for key, value in RING_COLORS.items()}
+        ordered = sorted(distances.values())
+        color = min(distances, key=distances.get)
+        # Confidence is based on the gap between the closest and second
+        # closest palette color; uncertain lighting stays out of the map.
+        confidences.append(min(1.0, max(0.0, (ordered[1] - ordered[0]) / 220.0)))
         rings.append(color)
     total = sum(RING_VALUES[color] for color in rings)
-    return RING_CODES.get(total), rings
+    return RING_CODES.get(total), rings, sum(confidences) / len(confidences)
 
 
 def _face_classification(image, cx, cy, radius):
@@ -151,14 +157,14 @@ def detect_tokens(frames):
         if image is None:
             continue
         for cx, cy, radius, shape in _circle_candidates(image):
-            code, rings = _sample_ring_code(image, cx, cy, radius)
+            code, rings, ring_confidence = _sample_ring_code(image, cx, cy, radius)
             face, face_confidence = _face_classification(image, cx, cy, radius)
             if code:
                 hypotheses.append({"camera": camera_name, "kind": "cognitive_target",
                                    "code": code, "rings": rings,
                                    "center": [round(cx, 1), round(cy, 1)],
                                    "radius": round(radius, 1), "shape": shape,
-                                   "confidence": 0.50})
+                                   "confidence": ring_confidence})
             elif face:
                 hypotheses.append({"camera": camera_name, "kind": "face_candidate",
                                    "face": face, "code": VICTIM_CODES[face],
