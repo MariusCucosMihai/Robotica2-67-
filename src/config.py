@@ -23,6 +23,10 @@ MAX_SENSOR_DISTANCE_M = 0.8
 FRONT_STOP_DISTANCE_M = 0.12
 FRONT_STOP_HARD_DISTANCE_M = 0.025
 FRONT_STOP_CONFIRMATIONS = 2
+# If a front beam sees a half-wall, the apparent bypass side must also have
+# enough measured clearance. A close side wall makes the L-shaped gap unsafe.
+PARTIAL_FRONT_STOP_CONFIRMATIONS = 2
+PARTIAL_BYPASS_SIDE_LIMIT_M = 0.10
 HALF_WALL_CREEP_SPEED = 0.85
 # Recent robot logs show normal floor at RGB 152-220 and the black hole rim at
 # RGB 35. Keep the absolute limit low enough that dim floor/shadows (RGB 152)

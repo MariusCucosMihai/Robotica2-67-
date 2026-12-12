@@ -8,6 +8,8 @@ from pathlib import Path
 from config import (CENTER_TOLERANCE_M, DRIVE_SPEED,
                     FRONT_STOP_CONFIRMATIONS, FRONT_STOP_DISTANCE_M,
                     FRONT_STOP_HARD_DISTANCE_M,
+                    PARTIAL_BYPASS_SIDE_LIMIT_M,
+                    PARTIAL_FRONT_STOP_CONFIRMATIONS,
                     HALF_WALL_CREEP_SPEED,
                     GPS_LINE_HOLD_GAIN, MAX_GPS_LINE_CORRECTION,
                     OPEN_DISTANCE_M,
@@ -378,6 +380,7 @@ class MazeController:
         self._debug("move_start", distance=0.0, wheels=(0.0, 0.0),
                     gps_target=expected_target, wheel_travel=(0.0, 0.0), force=True)
         front_close_count = 0
+        partial_blocked_side_count = 0
         partial_wall_active = False
         move_goal = expected_target
         move_goal_is_center = True
@@ -411,14 +414,15 @@ class MazeController:
                 blocked = (left is not None and right is not None
                            and left <= FRONT_STOP_DISTANCE_M
                            and right <= FRONT_STOP_DISTANCE_M)
-                if blocked:
+                if blocked or partial_wall_active:
                     self.maze.block_transition(
-                        self.pose.tile, self.pose.heading, "front obstacle timeout")
+                        self.pose.tile, self.pose.heading,
+                        "front obstacle timeout" if blocked else "half-wall move timeout")
                     # A local path may have curved around partial geometry;
                     # return to the registered GPS centre, not by wheel retrace.
                     centered = self._return_to_center()
-                    print("[motion] timed-out blocked crossing; returned to source centre=%s" %
-                          centered)
+                    print("[motion] blocked crossing timed out; passage excluded and "
+                          "returned to source centre=%s" % centered)
                     self._debug("move_timeout_blocked", readings=reading,
                                 distance=round(distance, 4), wheels=(0.0, 0.0), force=True)
                     return centered
@@ -463,10 +467,42 @@ class MazeController:
                                  or front_right >= OPEN_DISTANCE_M))
                 or (right_close and (front_left is None
                                      or front_left >= OPEN_DISTANCE_M)))
+            bypass_side = ("right" if left_close else
+                           "left" if right_close else None)
+            bypass_side_distance = (reading.get(bypass_side)
+                                    if bypass_side is not None else None)
+            partial_blocked_side = (
+                partial_front and bypass_side_distance is not None
+                and bypass_side_distance <= PARTIAL_BYPASS_SIDE_LIMIT_M)
+            partial_blocked_side_count = (
+                partial_blocked_side_count + 1 if partial_blocked_side else 0)
             if partial_front and not partial_wall_active:
-                print("[motion] half-wall FL=%s FR=%s; recording partial edge and "
-                      "continuing toward tile centre" % (front_left, front_right))
+                print("[motion] half-wall FL=%s FR=%s; checking bypass side=%s clearance=%s" %
+                      (front_left, front_right, bypass_side, bypass_side_distance))
             partial_wall_active = partial_front
+            if partial_blocked_side_count >= PARTIAL_FRONT_STOP_CONFIRMATIONS:
+                self.hardware.stop()
+                self.maze.block_transition(
+                    self.pose.tile, self.pose.heading,
+                    "half-wall with narrow %s-side clearance" % bypass_side)
+                print("[motion] half-wall blocks one side and %s clearance is %.3f m; "
+                      "passage rejected, returning to tile centre" %
+                      (bypass_side, bypass_side_distance))
+                center_target = self.pose.expected_center(self.pose.tile)
+                centered = self._return_to_center()
+                position = self.hardware.position()
+                center_error = (math.hypot(position[0] - center_target[0],
+                                           position[1] - center_target[1])
+                                if position is not None and center_target is not None
+                                else None)
+                self._debug("half_wall_narrow_gap", readings=reading,
+                            distance=round(distance, 4), wheels=(0.0, 0.0),
+                            gps_target=center_target, center_error=center_error,
+                            lidar={"blocked_transition": True,
+                                   "bypass_side": bypass_side,
+                                   "bypass_clearance": bypass_side_distance},
+                            force=True)
+                return centered
             gps_error = (math.hypot(expected_target[0] - position[0],
                                     expected_target[1] - position[1])
                          if position is not None else None)
