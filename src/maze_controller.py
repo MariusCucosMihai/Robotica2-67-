@@ -708,6 +708,7 @@ class MazeController:
             if self.lidar.enabled and lidar_scan is not None:
                 lidar_debug = {
                     "points": sum(value is not None for value in lidar_scan),
+                    "layer_counts": self.lidar.last_layer_counts,
                     "path_blocker_m": (None if lidar_blocker is None
                                        else round(lidar_blocker, 3)),
                     "waypoint": (None if lidar_waypoint is None else
@@ -756,6 +757,12 @@ class MazeController:
                 for channel in range(3)))
             print("[calibration] start rgb=%s brightness=%.1f" % (
                 calibration[-1], self.floor_sensor.floor_brightness))
+        if self.lidar.enabled:
+            for _ in range(3):
+                if self.hardware.step() == -1:
+                    return
+                self.lidar.read()
+            print("[lidar-check] %s" % self.lidar.diagnostic_summary())
 
         while self.hardware.step() != -1:
             readings = self._settled_readings()

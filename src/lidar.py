@@ -6,7 +6,7 @@ from config import TIME_STEP_MS
 
 
 class LidarScanner:
-    """Read all LiDAR layers and expose obstacle distances in robot coordinates.
+    """Read the Erebus layer-0 scan and diagnose all vertical layers.
 
     Erebus layer ranges start at the robot front and increase clockwise. The
     scanner is optional so the same controller bundle still runs on robots
@@ -21,6 +21,8 @@ class LidarScanner:
         self.resolution = 0
         self.layers = 0
         self.last_scan = None
+        self.last_layer_counts = []
+        self.last_layer_cardinals = []
         if self.device is None:
             return
         self.device.enable(TIME_STEP_MS)
@@ -32,40 +34,79 @@ class LidarScanner:
         return self.device is not None and self.resolution > 0 and self.layers > 0
 
     def read(self):
-        """Return nearest range on the central vertical scan layers.
+        """Return layer 0 in Erebus' documented front-clockwise convention.
 
-        Outer rows can strike floor or ceiling and project those returns onto
-        the 2-D drive grid. Keep the centre row(s), which see walls and cubes
-        at chassis height, for navigation.
+        The higher layers are retained as diagnostics, but are not mixed into
+        the 2-D navigation scan because they can see floor/ceiling geometry.
+        Erebus specifies getLayerRangeImage(0): index 0 front, clockwise.
         """
         if not self.enabled:
             self.last_scan = None
+            self.last_layer_counts = []
+            self.last_layer_cardinals = []
             return None
-        merged = [None] * self.resolution
-        if self.layers == 1:
-            selected_layers = (0,)
-        else:
-            selected_layers = tuple(sorted({(self.layers - 1) // 2,
-                                            self.layers // 2}))
-        for layer in selected_layers:
+        layer_counts = []
+        layer_cardinals = []
+        layer_zero = [None] * self.resolution
+        cardinal_indices = (0, self.resolution // 4,
+                            self.resolution // 2, 3 * self.resolution // 4)
+        for layer in range(self.layers):
             try:
                 values = self.device.getLayerRangeImage(layer)
             except Exception:
+                layer_counts.append({"finite": 0, "usable": 0, "too_near": 0})
+                layer_cardinals.append([None] * 4)
                 continue
             if values is None:
+                layer_counts.append({"finite": 0, "usable": 0, "too_near": 0})
+                layer_cardinals.append([None] * 4)
                 continue
+            finite_count = 0
+            usable_count = 0
+            too_near_count = 0
+            clean = [None] * self.resolution
             for index in range(min(self.resolution, len(values))):
                 value = values[index]
                 if value is None or not math.isfinite(value):
                     continue
                 value = float(value)
-                if not self.MIN_VALID_RANGE_M <= value <= self.MAX_VALID_RANGE_M:
+                finite_count += 1
+                if 0.0 <= value < self.MIN_VALID_RANGE_M:
+                    too_near_count += 1
                     continue
-                old = merged[index]
-                if old is None or value < old:
-                    merged[index] = value
-        self.last_scan = merged
-        return merged
+                if value > self.MAX_VALID_RANGE_M:
+                    continue
+                clean[index] = value
+                usable_count += 1
+            layer_counts.append({"finite": finite_count,
+                                 "usable": usable_count,
+                                 "too_near": too_near_count})
+            layer_cardinals.append([
+                clean[index] if index < len(clean) else None
+                for index in cardinal_indices])
+            if layer == 0:
+                layer_zero = clean
+        self.last_scan = layer_zero
+        self.last_layer_counts = layer_counts
+        self.last_layer_cardinals = layer_cardinals
+        return layer_zero
+
+    def diagnostic_summary(self):
+        """Compact range/count summary for startup and sensor debugging."""
+        if not self.last_layer_counts:
+            return "unavailable"
+
+        def distance_text(value):
+            return "inf" if value is None else "%.3f" % value
+
+        counts = "/".join("%d:%d(%d near)" % (
+            layer, item["usable"], item["too_near"])
+            for layer, item in enumerate(self.last_layer_counts))
+        cardinals = self.last_layer_cardinals[0]
+        names = ("F", "R", "B", "L")
+        compass = "/".join("%s=%s" % (name, distance_text(value))
+                           for name, value in zip(names, cardinals))
+        return "usable per layer [id:count(too_near)]=%s; L0 %s" % (counts, compass)
 
     def sector_clearance(self, scan, side, near=0.025, far=0.20,
                          half_angle_degrees=30):
