@@ -40,7 +40,21 @@ class MazeMap:
             "left": DIRECTIONS[(DIRECTIONS.index(heading) - 1) % 4],
         }
         for view in relative:
-            state = self.classify(readings[view])
+            if view == "front":
+                first, second = readings.get("front_left"), readings.get("front_right")
+                if first is None or second is None:
+                    state = "unknown"
+                elif first <= WALL_DISTANCE_M and second <= WALL_DISTANCE_M:
+                    # The parallel ToFs span the chassis width. A return from
+                    # only one beam is a half-wall/partial obstruction, not a
+                    # closed tile edge.
+                    state = "wall" if abs(first - second) <= 0.045 else "unknown"
+                elif first >= OPEN_DISTANCE_M or second >= OPEN_DISTANCE_M:
+                    state = "open"
+                else:
+                    state = "unknown"
+            else:
+                state = self.classify(readings[view])
             if state == "unknown":
                 continue
             direction = relative_to_map[view]

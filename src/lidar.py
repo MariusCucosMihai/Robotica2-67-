@@ -32,12 +32,22 @@ class LidarScanner:
         return self.device is not None and self.resolution > 0 and self.layers > 0
 
     def read(self):
-        """Return nearest valid range per bearing, merging vertical layers."""
+        """Return nearest range on the central vertical scan layers.
+
+        Outer rows can strike floor or ceiling and project those returns onto
+        the 2-D drive grid. Keep the centre row(s), which see walls and cubes
+        at chassis height, for navigation.
+        """
         if not self.enabled:
             self.last_scan = None
             return None
         merged = [None] * self.resolution
-        for layer in range(self.layers):
+        if self.layers == 1:
+            selected_layers = (0,)
+        else:
+            selected_layers = tuple(sorted({(self.layers - 1) // 2,
+                                            self.layers // 2}))
+        for layer in selected_layers:
             try:
                 values = self.device.getLayerRangeImage(layer)
             except Exception:

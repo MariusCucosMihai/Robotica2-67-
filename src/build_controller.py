@@ -12,6 +12,7 @@ MODULES = (
     "robot",
     "sensors",
     "lidar",
+    "local_planner",
     "floor_detection",
     "token_detection",
     "maze_controller",

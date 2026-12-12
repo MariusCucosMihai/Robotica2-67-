@@ -9,9 +9,6 @@ from config import (CENTER_TOLERANCE_M, DRIVE_SPEED,
                     FRONT_STOP_CONFIRMATIONS, FRONT_STOP_DISTANCE_M,
                     FRONT_STOP_HARD_DISTANCE_M,
                     HALF_WALL_CREEP_SPEED,
-                    LIDAR_AVOID_GAIN, LIDAR_AVOID_OFFSET_M,
-                    LIDAR_AVOID_SPEED, LIDAR_PATH_HALF_WIDTH_M,
-                    LIDAR_SIDE_CLEARANCE_M,
                     GPS_LINE_HOLD_GAIN, MAX_GPS_LINE_CORRECTION,
                     OPEN_DISTANCE_M,
                     MOVE_SLOWDOWN_DISTANCE_M, OBSTACLE_CENTER_TOLERANCE_M,
@@ -23,6 +20,7 @@ from config import (CENTER_TOLERANCE_M, DRIVE_SPEED,
                     TURN_TOLERANCE_RAD)
 from floor_detection import FloorSensor, classify_floor
 from lidar import LidarScanner
+from local_planner import LocalOccupancyPlanner
 from localization import TilePose
 from mapping import MazeMap
 from navigation import FrontierNavigator
@@ -36,6 +34,7 @@ class MazeController:
         self.hardware = RobotHardware()
         self.sensors = DistanceSensors(self.hardware.robot)
         self.lidar = LidarScanner(self.hardware.robot)
+        self.local_planner = LocalOccupancyPlanner()
         self.floor_sensor = FloorSensor(self.hardware.robot)
         self.hardware.configure_motor_sides(self.sensors.layout)
         self.pose = None
@@ -269,8 +268,8 @@ class MazeController:
         }
 
     def _return_to_center(self, forward=False, encoder_distance=None):
-        """Return to the absolute centre of the current safe tile."""
-        target = self.pose.expected_center(self.pose.tile)
+        """Return to the last registered centre of the current safe tile."""
+        target = self.pose.current_center
         if target is None:
             self.hardware.stop()
             return False
@@ -380,11 +379,13 @@ class MazeController:
                     gps_target=expected_target, wheel_travel=(0.0, 0.0), force=True)
         front_close_count = 0
         partial_wall_active = False
-        lidar_avoid_side = 0
-        lidar_avoid_offset = 0.0
-        lidar_avoid_until = 0.0
-        lidar_avoid_completed = 0.0
-        lidar_avoid_reported = False
+        move_goal = expected_target
+        move_goal_is_center = True
+        goal_cell = None
+        lidar_path = None
+        lidar_waypoint = None
+        last_plan_time = -1.0
+        planning_failed_since = None
         target_yaw = None
         if self.north_yaw is not None:
             target_yaw = self.north_yaw - self.pose.heading_index * TURN_ANGLE_RAD
@@ -407,15 +408,10 @@ class MazeController:
                     self.hardware.position(), self.pose)
                 left = reading.get("front_left")
                 right = reading.get("front_right")
-                blocked = (
-                    (left is not None and right is not None
-                     and left <= FRONT_STOP_DISTANCE_M
-                     and right <= FRONT_STOP_DISTANCE_M)
-                    or any(value is not None and value <= FRONT_STOP_HARD_DISTANCE_M
-                           for value in (left, right)))
+                blocked = (left is not None and right is not None
+                           and left <= FRONT_STOP_DISTANCE_M
+                           and right <= FRONT_STOP_DISTANCE_M)
                 if blocked:
-                    self.maze.set_edge(self.pose.tile, self.pose.heading,
-                                       "wall", force=True)
                     centered = self._return_to_center(
                         forward=False, encoder_distance=wheel_travel)
                     print("[motion] timed-out blocked crossing; returned to source centre=%s" %
@@ -471,53 +467,52 @@ class MazeController:
             gps_error = (math.hypot(expected_target[0] - position[0],
                                     expected_target[1] - position[1])
                          if position is not None else None)
-            # A 360-degree scan catches obstacles between the two parallel
-            # front ToF beams. If the centreline is blocked before the next
-            # tile centre, bias the GPS line briefly toward the clearer side;
-            # the ordinary line controller then recentres after passing it.
-            remaining_to_target = max(0.0, gps_error or 0.0)
-            lidar_blocker = self.lidar.forward_blocker(
-                lidar_scan, min(0.20, remaining_to_target + 0.045),
-                half_width=LIDAR_PATH_HALF_WIDTH_M)
-            blocker_progress = (distance + lidar_blocker
-                                if lidar_blocker is not None else 0.0)
-            if (lidar_blocker is not None and lidar_avoid_side == 0
-                    and blocker_progress > lidar_avoid_completed + 0.015):
-                clearance_left = self.lidar.sector_clearance(lidar_scan, "left")
-                clearance_right = self.lidar.sector_clearance(lidar_scan, "right")
-                if max(clearance_left or 0.0, clearance_right or 0.0) >= LIDAR_SIDE_CLEARANCE_M:
-                    lidar_avoid_side = 1 if (clearance_left or 0.0) >= (clearance_right or 0.0) else -1
-                    lidar_avoid_offset = min(
-                        LIDAR_AVOID_OFFSET_M,
-                        max(0.0, max(clearance_left or 0.0, clearance_right or 0.0)
-                            - LIDAR_SIDE_CLEARANCE_M + LIDAR_AVOID_OFFSET_M))
-                    lidar_avoid_until = min(
-                        TILE_SIZE_M - 0.025,
-                        distance + lidar_blocker + 0.035)
-                    print("[lidar-avoid] obstacle=%.3fm side=%s offset=%.3fm "
-                          "clearance(L/R)=%s/%s recenter_after=%.3fm" % (
-                              lidar_blocker,
-                              "left" if lidar_avoid_side > 0 else "right",
-                              lidar_avoid_offset,
-                              None if clearance_left is None else round(clearance_left, 3),
-                              None if clearance_right is None else round(clearance_right, 3),
-                              lidar_avoid_until))
-                    lidar_avoid_reported = True
-            if lidar_avoid_side and distance >= lidar_avoid_until:
-                lidar_avoid_completed = lidar_avoid_until
-                lidar_avoid_side = 0
-                lidar_avoid_offset = 0.0
-                if lidar_avoid_reported:
-                    print("[lidar-avoid] obstacle passed; GPS line returning to tile centre")
-                    lidar_avoid_reported = False
-            # A single ray is evidence for a partial wall, not a blocked tile
-            # transition. Only two forward rays agreeing, or near-contact on
-            # either ray, invokes the stop-and-retrace recovery.
-            front_confirmed = (
-                any(value is not None and value <= FRONT_STOP_HARD_DISTANCE_M
-                    for value in (front_left, front_right))
-                or front_close_count >= FRONT_STOP_CONFIRMATIONS)
-            if front_confirmed:
+            lidar_blocker = None
+            goal_error = gps_error
+            if self.lidar.enabled and position is not None:
+                self.local_planner.integrate(
+                    lidar_scan, position, self.hardware.yaw(), self.hardware.time())
+                if self.hardware.time() - last_plan_time >= 0.14:
+                    goal_cell, lidar_path = self.local_planner.plan_near_target(
+                        position, expected_target)
+                    if goal_cell is not None:
+                        candidate = self.local_planner._point(goal_cell)
+                        move_goal_is_center = (math.hypot(candidate[0] - expected_target[0],
+                                                          candidate[1] - expected_target[1]) <= 0.015)
+                        move_goal = expected_target if move_goal_is_center else candidate
+                        lidar_waypoint = self.local_planner.waypoint(position, lidar_path)
+                    else:
+                        lidar_waypoint = None
+                    last_plan_time = self.hardware.time()
+                    planning_failed_since = (None if lidar_path
+                                             else planning_failed_since or self.hardware.time())
+                if lidar_path:
+                    goal_error = math.hypot(move_goal[0] - position[0],
+                                            move_goal[1] - position[1])
+                lidar_blocker = self.lidar.forward_blocker(
+                    lidar_scan, min(0.25, max(0.0, goal_error or 0.0) + 0.05),
+                    half_width=0.035)
+            if not self.lidar.enabled:
+                lidar_waypoint = None
+                move_goal = expected_target
+                goal_error = gps_error
+            # A front ToF return only causes a retrace when the LiDAR planner
+            # cannot find a collision-free route. Asymmetric ToF returns are
+            # partial geometry; they must never close the complete tile edge.
+            hard_front_return = any(value is not None
+                                    and value <= FRONT_STOP_HARD_DISTANCE_M
+                                    for value in (front_left, front_right))
+            front_confirmed = (front_close_count >= FRONT_STOP_CONFIRMATIONS
+                               or (hard_front_return and
+                                   (not self.lidar.enabled or lidar_blocker is not None)))
+            route_available = bool(lidar_path and lidar_waypoint)
+            deviation = 0.0
+            if route_available and position is not None:
+                vx, vz = move_goal[0] - position[0], move_goal[1] - position[1]
+                wx, wz = lidar_waypoint[0] - position[0], lidar_waypoint[1] - position[1]
+                deviation = abs(vx * wz - vz * wx) / max(0.001, math.hypot(vx, vz))
+            detour_needed = bool(route_available and deviation >= 0.015)
+            if front_confirmed and not detour_needed:
                 target_error = (math.hypot(expected_target[0] - position[0],
                                            expected_target[1] - position[1])
                                 if position is not None else None)
@@ -526,11 +521,9 @@ class MazeController:
                       "target_error=%s; returning to last safe tile centre" % (
                           distance, front_left, front_right,
                           None if target_error is None else round(target_error, 3)))
-                # A close return never counts as tile arrival. It may be a
-                # boundary wall, half-wall or internal obstacle, so block the
-                # navigation transition while geometry is recorded separately.
-                self.maze.set_edge(self.pose.tile, self.pose.heading,
-                                   "wall", force=True)
+                # This may be a half-wall or an obstacle inside the next tile.
+                # Keep the tile edge unknown until the settled scan at the
+                # source tile can distinguish a full-width wall.
                 center_target = self.pose.expected_center(self.pose.tile)
                 centered = self._return_to_center(
                     forward=False, encoder_distance=wheel_travel)
@@ -546,7 +539,17 @@ class MazeController:
                             distance=round(distance, 4), wheels=(0.0, 0.0),
                             gps_target=center_target, center_error=center_error, force=True)
                 return centered
-            reached_center = gps_error is not None and gps_error <= CENTER_TOLERANCE_M
+            if (planning_failed_since is not None
+                    and self.hardware.time() - planning_failed_since > 1.0):
+                self.hardware.stop()
+                print("[lidar-plan] no safe local route to tile target; returning to source centre")
+                centered = self._return_to_center(
+                    forward=False, encoder_distance=wheel_travel)
+                return centered
+            if planning_failed_since is not None and not route_available:
+                self.hardware.stop()
+                continue
+            reached_center = goal_error is not None and goal_error <= CENTER_TOLERANCE_M
             if reached_center:
                 self.hardware.stop()
                 self._floor_sample(force=True)  # arrived at the new tile
@@ -565,8 +568,12 @@ class MazeController:
                 if expected_target is not None and final_position is not None:
                     final_error = math.hypot(final_position[0] - expected_target[0],
                                              final_position[1] - expected_target[1])
-                self.pose.register_center(expected_target)
-                if final_error is not None and final_error > CENTER_TOLERANCE_M:
+                if move_goal_is_center:
+                    self.pose.register_center(expected_target)
+                else:
+                    self.pose.register_center(final_position)
+                if (move_goal_is_center and final_error is not None
+                        and final_error > CENTER_TOLERANCE_M):
                     centered = self._final_centering(expected_target)
                     final_position = self.hardware.position()
                     if final_position is not None:
@@ -602,24 +609,30 @@ class MazeController:
                                  remaining / MOVE_SLOWDOWN_DISTANCE_M)))
             if partial_front:
                 base_speed = min(base_speed, HALF_WALL_CREEP_SPEED)
-            if lidar_avoid_side:
-                base_speed = min(base_speed, LIDAR_AVOID_SPEED)
             left_speed = right_speed = base_speed
             correction = 0.0
-            # GPS cross-track feedback keeps the chassis on the line joining
-            # the two grid centres; the IMU term damps heading error.
-            if position is not None:
+            # In free space, preserve the proven cardinal heading and GPS
+            # cross-track controller. Around an occupied cell, follow the
+            # A* waypoint heading instead of applying an arbitrary side bias.
+            if lidar_waypoint is not None and route_available:
+                dx = lidar_waypoint[0] - position[0]
+                dz = lidar_waypoint[1] - position[1]
+                desired_yaw = math.atan2(-dx, -dz)
+                current_yaw = self.hardware.yaw()
+                if current_yaw is not None:
+                    target_yaw_error = angle_difference(desired_yaw, current_yaw)
+                    correction += HEADING_HOLD_GAIN * target_yaw_error
+                base_speed = min(base_speed, 1.15 if detour_needed else DRIVE_SPEED)
+            elif position is not None:
                 grid_origin = self.pose.expected_center(self.pose.tile)
                 yaw_for_line = target_yaw if target_yaw is not None else 0.0
                 left_vector = (-math.cos(yaw_for_line), math.sin(yaw_for_line))
                 lateral = ((position[0] - grid_origin[0]) * left_vector[0]
                            + (position[1] - grid_origin[1]) * left_vector[1])
-                lateral_target = lidar_avoid_side * lidar_avoid_offset
                 correction -= max(-MAX_GPS_LINE_CORRECTION,
                                   min(MAX_GPS_LINE_CORRECTION,
-                                      (lateral - lateral_target) *
-                                      (LIDAR_AVOID_GAIN if lidar_avoid_side else GPS_LINE_HOLD_GAIN)))
-            if target_yaw is not None:
+                                      lateral * GPS_LINE_HOLD_GAIN))
+            if target_yaw is not None and not (lidar_waypoint is not None and route_available):
                 current_yaw = self.hardware.yaw()
                 if current_yaw is not None:
                     yaw_error = angle_difference(target_yaw, current_yaw)
@@ -634,9 +647,10 @@ class MazeController:
                     "points": sum(value is not None for value in lidar_scan),
                     "path_blocker_m": (None if lidar_blocker is None
                                        else round(lidar_blocker, 3)),
-                    "avoid_side": ("left" if lidar_avoid_side > 0 else
-                                   "right" if lidar_avoid_side < 0 else None),
-                    "avoid_lateral_m": round(lidar_avoid_side * lidar_avoid_offset, 3),
+                    "waypoint": (None if lidar_waypoint is None else
+                                 [round(lidar_waypoint[0], 3), round(lidar_waypoint[1], 3)]),
+                    "route_available": route_available,
+                    "detour": detour_needed,
                 }
             self._debug("moving", readings=reading, rgb=rgb, terrain=terrain,
                         distance=round(distance, 4), wheels=(left_speed, right_speed),
