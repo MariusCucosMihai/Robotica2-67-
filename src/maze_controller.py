@@ -781,12 +781,22 @@ class MazeController:
                 readings["right"], readings["back"],
                 {direction: self.maze.edge(self.pose.tile, direction)
                  for direction in ("north", "east", "south", "west")}))
+            print("[tof-pairs] FL/FR=%s/%s LF/LR=%s/%s RF/RR=%s/%s" % (
+                readings.get("front_left"), readings.get("front_right"),
+                readings.get("left_front"), readings.get("left_rear"),
+                readings.get("right_front"), readings.get("right_rear")))
             print("[floor] tile=%s type=%s rgb=%s" % (self.pose.tile, terrain, rgb))
             print(self.maze.render(self.pose.tile))
 
             direction = self.navigator.next_direction(self.pose.tile, self.pose.heading)
             if direction is None:
                 self.hardware.stop()
+                print("[frontier] no candidate; %s" % {
+                    side: {"edge": self.maze.edge(self.pose.tile, side),
+                           "blocked": self.maze.transition_blocked(self.pose.tile, side),
+                           "neighbor_visited": self.maze.neighbor(self.pose.tile, side)
+                           in self.maze.visited}
+                    for side in ("north", "east", "south", "west")})
                 print("[done] no reachable unexplored frontier")
                 self._return_to_start()
                 self._submit_map()

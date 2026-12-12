@@ -44,6 +44,7 @@ class MazeMap:
             "left": DIRECTIONS[(DIRECTIONS.index(heading) - 1) % 4],
         }
         for view in relative:
+            direction = relative_to_map[view]
             if view == "front":
                 first, second = readings.get("front_left"), readings.get("front_right")
                 if first is None or second is None:
@@ -57,12 +58,37 @@ class MazeMap:
                     state = "open"
                 else:
                     state = "unknown"
+            elif view in ("left", "right"):
+                first_key, second_key = (("left_front", "left_rear") if view == "left"
+                                         else ("right_front", "right_rear"))
+                first, second = readings.get(first_key), readings.get(second_key)
+                if first is None or second is None:
+                    state = "unknown"
+                elif first <= WALL_DISTANCE_M and second <= WALL_DISTANCE_M:
+                    state = "wall"
+                elif first >= OPEN_DISTANCE_M and second >= OPEN_DISTANCE_M:
+                    state = "open"
+                else:
+                    # A single/partial return along a side is not a full tile
+                    # wall. Leave the transition explorable and let the local
+                    # footprint planner validate a crossing if selected.
+                    state = "unknown"
             else:
                 state = self.classify(readings[view])
             if state == "unknown":
+                if view in ("left", "right") and self.edges[tile][direction] == "wall":
+                    first_key, second_key = (("left_front", "left_rear") if view == "left"
+                                             else ("right_front", "right_rear"))
+                    side_returns = (readings.get(first_key), readings.get(second_key))
+                    if any(value is not None and value > WALL_DISTANCE_M
+                           for value in side_returns):
+                        # Do not let an old wall classification hide a side
+                        # opening after the robot's settled re-scan.
+                        self.set_edge(tile, direction, "unknown", force=True)
                 continue
-            direction = relative_to_map[view]
-            self.set_edge(tile, direction, state)
+            force = (view in ("left", "right") and state == "open"
+                     and self.edges[tile][direction] == "wall")
+            self.set_edge(tile, direction, state, force=force)
 
     def set_edge(self, tile, direction, state, force=False):
         dx, dy = VECTORS[direction]
