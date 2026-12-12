@@ -11,6 +11,7 @@ MODULES = (
     "navigation",
     "robot",
     "sensors",
+    "lidar",
     "floor_detection",
     "token_detection",
     "maze_controller",
@@ -23,7 +24,7 @@ def build_bundle(source_dir: Path, output_file: Path) -> None:
         for name in MODULES
     }
     source_literal = json.dumps(embedded_sources, ensure_ascii=True)
-    bundle = '''"""Self-contained Erebus upload of the modular v9 maze controller."""
+    bundle = '''"""Self-contained Erebus upload of the modular v10 maze controller."""
 
 import sys
 import types

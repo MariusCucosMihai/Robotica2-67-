@@ -1,5 +1,13 @@
 # Robotica2-67- — handoff per i prossimi agenti
 
+## Configurazione v10 con LiDAR
+
+Il file `v10 (Lidar).json` è la configurazione scelta dall'utente: LiDAR attivo, sette sensori ToF, `camera_left` 64×40, `camera_right` 40×40, IMU e GPS. I toggle Gyro e Accelerometer sono spenti; il controller usa già l'orientamento dell'InertialUnit. Non alterare le risoluzioni delle camere senza richiesta.
+
+`src/lidar.py` legge le distanze dai quattro strati del LiDAR, combinando per angolo il ritorno più vicino; non abilita la point cloud, che Erebus indica come più costosa da calcolare. In `src/maze_controller.py` la scansione rileva ostacoli sulla traiettoria centro-tile e, se un settore laterale ha spazio, introduce una deviazione laterale breve controllata dal GPS, quindi ritorna alla linea centrale. I ToF restano attivi per arresti ravvicinati e mappatura dei bordi. I log `motion_debug.jsonl` includono numero di punti utili, ostacolo davanti e lato di deviazione.
+
+Questa integrazione va ancora validata in Webots sulla configurazione `v10 (Lidar).json`, in particolare l'altezza/rotazione del LiDAR e gli ostacoli interni alle tile. Se un ostacolo è troppo vicino o non c'è spazio laterale, evitare di forzare la deviazione: prima analizzare scan e GPS nei log. La lettura Erebus è 512 raggi per strato, frontale all'indice 0, senso orario, distanza in metri; il sensore va montato piatto in alto e non schermato dal corpo del robot. Fonte: https://erebus.rcj.cloud/docs/programming/sensors/lidar/.
+
 ## Stato e priorità
 
 Repository: `C:\Users\Marius\Desktop\robocup\Robotica2-67-`.

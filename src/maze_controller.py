@@ -9,6 +9,9 @@ from config import (CENTER_TOLERANCE_M, DRIVE_SPEED,
                     FRONT_STOP_CONFIRMATIONS, FRONT_STOP_DISTANCE_M,
                     FRONT_STOP_HARD_DISTANCE_M,
                     HALF_WALL_CREEP_SPEED,
+                    LIDAR_AVOID_GAIN, LIDAR_AVOID_OFFSET_M,
+                    LIDAR_AVOID_SPEED, LIDAR_PATH_HALF_WIDTH_M,
+                    LIDAR_SIDE_CLEARANCE_M,
                     GPS_LINE_HOLD_GAIN, MAX_GPS_LINE_CORRECTION,
                     OPEN_DISTANCE_M,
                     MOVE_SLOWDOWN_DISTANCE_M, OBSTACLE_CENTER_TOLERANCE_M,
@@ -19,6 +22,7 @@ from config import (CENTER_TOLERANCE_M, DRIVE_SPEED,
                     TURN_BRAKE_GAIN, TURN_SPEED, TURN_TIMEOUT_S,
                     TURN_TOLERANCE_RAD)
 from floor_detection import FloorSensor, classify_floor
+from lidar import LidarScanner
 from localization import TilePose
 from mapping import MazeMap
 from navigation import FrontierNavigator
@@ -31,6 +35,7 @@ class MazeController:
     def __init__(self):
         self.hardware = RobotHardware()
         self.sensors = DistanceSensors(self.hardware.robot)
+        self.lidar = LidarScanner(self.hardware.robot)
         self.floor_sensor = FloorSensor(self.hardware.robot)
         self.hardware.configure_motor_sides(self.sensors.layout)
         self.pose = None
@@ -53,7 +58,7 @@ class MazeController:
     def _debug(self, event, readings=None, rgb=None, terrain=None,
                distance=None, wheels=None, gps_target=None,
                center_error=None, wheel_travel=None, yaw_error=None,
-               completion=None, force=False):
+               completion=None, lidar=None, force=False):
         """Append a compact motion/sensor sample for Webots diagnosis."""
         now = self.hardware.time()
         if not force and self.last_debug_sample is not None and now - self.last_debug_sample < 0.2:
@@ -78,6 +83,7 @@ class MazeController:
             "wheel_travel": list(wheel_travel) if wheel_travel else None,
             "yaw_error": yaw_error,
             "completion": completion,
+            "lidar": lidar,
         }
         try:
             with self.debug_path.open("a", encoding="utf-8") as stream:
@@ -374,6 +380,11 @@ class MazeController:
                     gps_target=expected_target, wheel_travel=(0.0, 0.0), force=True)
         front_close_count = 0
         partial_wall_active = False
+        lidar_avoid_side = 0
+        lidar_avoid_offset = 0.0
+        lidar_avoid_until = 0.0
+        lidar_avoid_completed = 0.0
+        lidar_avoid_reported = False
         target_yaw = None
         if self.north_yaw is not None:
             target_yaw = self.north_yaw - self.pose.heading_index * TURN_ANGLE_RAD
@@ -418,6 +429,7 @@ class MazeController:
                 return False
             # Abort if a front sensor detects a close wall while crossing.
             reading = self.sensors.read()
+            lidar_scan = self.lidar.read()
             self.maze.record_sensor_geometry(
                 self.pose.tile, self.pose.heading, reading, position, self.pose)
             rgb, terrain = self._floor_sample()
@@ -456,6 +468,48 @@ class MazeController:
                 print("[motion] half-wall FL=%s FR=%s; recording partial edge and "
                       "continuing toward tile centre" % (front_left, front_right))
             partial_wall_active = partial_front
+            gps_error = (math.hypot(expected_target[0] - position[0],
+                                    expected_target[1] - position[1])
+                         if position is not None else None)
+            # A 360-degree scan catches obstacles between the two parallel
+            # front ToF beams. If the centreline is blocked before the next
+            # tile centre, bias the GPS line briefly toward the clearer side;
+            # the ordinary line controller then recentres after passing it.
+            remaining_to_target = max(0.0, gps_error or 0.0)
+            lidar_blocker = self.lidar.forward_blocker(
+                lidar_scan, min(0.20, remaining_to_target + 0.045),
+                half_width=LIDAR_PATH_HALF_WIDTH_M)
+            blocker_progress = (distance + lidar_blocker
+                                if lidar_blocker is not None else 0.0)
+            if (lidar_blocker is not None and lidar_avoid_side == 0
+                    and blocker_progress > lidar_avoid_completed + 0.015):
+                clearance_left = self.lidar.sector_clearance(lidar_scan, "left")
+                clearance_right = self.lidar.sector_clearance(lidar_scan, "right")
+                if max(clearance_left or 0.0, clearance_right or 0.0) >= LIDAR_SIDE_CLEARANCE_M:
+                    lidar_avoid_side = 1 if (clearance_left or 0.0) >= (clearance_right or 0.0) else -1
+                    lidar_avoid_offset = min(
+                        LIDAR_AVOID_OFFSET_M,
+                        max(0.0, max(clearance_left or 0.0, clearance_right or 0.0)
+                            - LIDAR_SIDE_CLEARANCE_M + LIDAR_AVOID_OFFSET_M))
+                    lidar_avoid_until = min(
+                        TILE_SIZE_M - 0.025,
+                        distance + lidar_blocker + 0.035)
+                    print("[lidar-avoid] obstacle=%.3fm side=%s offset=%.3fm "
+                          "clearance(L/R)=%s/%s recenter_after=%.3fm" % (
+                              lidar_blocker,
+                              "left" if lidar_avoid_side > 0 else "right",
+                              lidar_avoid_offset,
+                              None if clearance_left is None else round(clearance_left, 3),
+                              None if clearance_right is None else round(clearance_right, 3),
+                              lidar_avoid_until))
+                    lidar_avoid_reported = True
+            if lidar_avoid_side and distance >= lidar_avoid_until:
+                lidar_avoid_completed = lidar_avoid_until
+                lidar_avoid_side = 0
+                lidar_avoid_offset = 0.0
+                if lidar_avoid_reported:
+                    print("[lidar-avoid] obstacle passed; GPS line returning to tile centre")
+                    lidar_avoid_reported = False
             # A single ray is evidence for a partial wall, not a blocked tile
             # transition. Only two forward rays agreeing, or near-contact on
             # either ray, invokes the stop-and-retrace recovery.
@@ -492,9 +546,6 @@ class MazeController:
                             distance=round(distance, 4), wheels=(0.0, 0.0),
                             gps_target=center_target, center_error=center_error, force=True)
                 return centered
-            gps_error = (math.hypot(expected_target[0] - position[0],
-                                    expected_target[1] - position[1])
-                         if position is not None else None)
             reached_center = gps_error is not None and gps_error <= CENTER_TOLERANCE_M
             if reached_center:
                 self.hardware.stop()
@@ -551,6 +602,8 @@ class MazeController:
                                  remaining / MOVE_SLOWDOWN_DISTANCE_M)))
             if partial_front:
                 base_speed = min(base_speed, HALF_WALL_CREEP_SPEED)
+            if lidar_avoid_side:
+                base_speed = min(base_speed, LIDAR_AVOID_SPEED)
             left_speed = right_speed = base_speed
             correction = 0.0
             # GPS cross-track feedback keeps the chassis on the line joining
@@ -561,9 +614,11 @@ class MazeController:
                 left_vector = (-math.cos(yaw_for_line), math.sin(yaw_for_line))
                 lateral = ((position[0] - grid_origin[0]) * left_vector[0]
                            + (position[1] - grid_origin[1]) * left_vector[1])
+                lateral_target = lidar_avoid_side * lidar_avoid_offset
                 correction -= max(-MAX_GPS_LINE_CORRECTION,
                                   min(MAX_GPS_LINE_CORRECTION,
-                                      lateral * GPS_LINE_HOLD_GAIN))
+                                      (lateral - lateral_target) *
+                                      (LIDAR_AVOID_GAIN if lidar_avoid_side else GPS_LINE_HOLD_GAIN)))
             if target_yaw is not None:
                 current_yaw = self.hardware.yaw()
                 if current_yaw is not None:
@@ -573,8 +628,19 @@ class MazeController:
                              min(MAX_HEADING_CORRECTION, correction))
             left_speed -= correction
             right_speed += correction
+            lidar_debug = None
+            if self.lidar.enabled and lidar_scan is not None:
+                lidar_debug = {
+                    "points": sum(value is not None for value in lidar_scan),
+                    "path_blocker_m": (None if lidar_blocker is None
+                                       else round(lidar_blocker, 3)),
+                    "avoid_side": ("left" if lidar_avoid_side > 0 else
+                                   "right" if lidar_avoid_side < 0 else None),
+                    "avoid_lateral_m": round(lidar_avoid_side * lidar_avoid_offset, 3),
+                }
             self._debug("moving", readings=reading, rgb=rgb, terrain=terrain,
-                        distance=round(distance, 4), wheels=(left_speed, right_speed))
+                        distance=round(distance, 4), wheels=(left_speed, right_speed),
+                        lidar=lidar_debug)
             self.hardware.set_wheels(left_speed, right_speed)
         return False
 
@@ -591,6 +657,11 @@ class MazeController:
         self.maze.set_terrain(self.pose.tile, "start")
         self._write_map()
         print("[vision] enabled: %s" % self.floor_sensor.camera_summary())
+        if self.lidar.enabled:
+            print("[lidar] enabled: resolution=%d layers=%d; local avoidance active" % (
+                self.lidar.resolution, self.lidar.layers))
+        else:
+            print("[lidar] not found; continuing with distance sensors")
         print("[start] tile=%s heading=%s" % (self.pose.tile, self.pose.heading))
         # Calibrate the brightness reference while the robot is stationary on
         # the known start tile before any movement or hazard checks.
