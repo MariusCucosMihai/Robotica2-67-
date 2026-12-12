@@ -509,7 +509,8 @@ class MazeController:
                          if position is not None else None)
             lidar_blocker = None
             goal_error = gps_error
-            if self.lidar.enabled and position is not None:
+            lidar_has_returns = self.lidar.has_usable_returns(lidar_scan)
+            if self.lidar.enabled and position is not None and lidar_has_returns:
                 self.local_planner.integrate(
                     lidar_scan, position, self.hardware.yaw(), self.hardware.time())
                 if self.sensors.layout == "v9":
@@ -535,9 +536,15 @@ class MazeController:
                 lidar_blocker = self.lidar.forward_blocker(
                     lidar_scan, min(0.25, max(0.0, goal_error or 0.0) + 0.05),
                     half_width=0.035)
-            if not self.lidar.enabled:
+            else:
+                # An all-infinite scan is not evidence that the route is clear:
+                # it may mean the configured LiDAR is aimed above/below the maze.
+                # Do not let an empty scan clear occupancy or create a false A* path.
                 lidar_waypoint = None
+                lidar_path = None
+                planning_failed_since = None
                 move_goal = expected_target
+                move_goal_is_center = True
                 goal_error = gps_error
             # A front ToF return only causes a retrace when the LiDAR planner
             # cannot find a collision-free route. Asymmetric ToF returns are
@@ -548,7 +555,8 @@ class MazeController:
             front_confirmed = (front_close_count >= FRONT_STOP_CONFIRMATIONS
                                or (hard_front_return and
                                    not partial_front and
-                                   (not self.lidar.enabled or lidar_blocker is not None)))
+                                   (not self.lidar.enabled or not lidar_has_returns
+                                    or lidar_blocker is not None)))
             route_available = bool(lidar_path and lidar_waypoint)
             deviation = 0.0
             if route_available and position is not None:
@@ -736,7 +744,7 @@ class MazeController:
         self._write_map()
         print("[vision] enabled: %s" % self.floor_sensor.camera_summary())
         if self.lidar.enabled:
-            print("[lidar] enabled: resolution=%d layers=%d; local avoidance active" % (
+            print("[lidar] device found: resolution=%d layers=%d; checking range data" % (
                 self.lidar.resolution, self.lidar.layers))
         else:
             print("[lidar] not found; continuing with distance sensors")
@@ -763,6 +771,11 @@ class MazeController:
                     return
                 self.lidar.read()
             print("[lidar-check] %s" % self.lidar.diagnostic_summary())
+            if not self.lidar.has_usable_returns(self.lidar.last_scan):
+                print("[lidar-warning] layer 0 has no usable returns; local avoidance "
+                      "is suspended and ToF/GPS will guide movement")
+            else:
+                print("[lidar] layer 0 returns detected; local avoidance active")
 
         while self.hardware.step() != -1:
             readings = self._settled_readings()

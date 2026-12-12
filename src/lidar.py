@@ -14,7 +14,7 @@ class LidarScanner:
     """
 
     MIN_VALID_RANGE_M = 0.035
-    MAX_VALID_RANGE_M = 0.98
+    MAX_VALID_RANGE_M = 1.0
 
     def __init__(self, webots_robot):
         self.device = webots_robot.getDevice("lidar")
@@ -54,35 +54,56 @@ class LidarScanner:
             try:
                 values = self.device.getLayerRangeImage(layer)
             except Exception:
-                layer_counts.append({"finite": 0, "usable": 0, "too_near": 0})
+                layer_counts.append(self._empty_layer_counts(error=1))
                 layer_cardinals.append([None] * 4)
                 continue
             if values is None:
-                layer_counts.append({"finite": 0, "usable": 0, "too_near": 0})
+                layer_counts.append(self._empty_layer_counts(error=0))
                 layer_cardinals.append([None] * 4)
                 continue
             finite_count = 0
             usable_count = 0
             too_near_count = 0
+            too_far_count = 0
+            no_return_count = 0
+            invalid_count = 0
             clean = [None] * self.resolution
             for index in range(min(self.resolution, len(values))):
                 value = values[index]
-                if value is None or not math.isfinite(value):
+                if value is None:
+                    invalid_count += 1
                     continue
-                value = float(value)
+                try:
+                    value = float(value)
+                except (TypeError, ValueError):
+                    invalid_count += 1
+                    continue
+                if math.isinf(value):
+                    no_return_count += 1
+                    continue
+                if math.isnan(value):
+                    invalid_count += 1
+                    continue
                 finite_count += 1
                 if 0.0 <= value < self.MIN_VALID_RANGE_M:
                     too_near_count += 1
                     continue
                 if value > self.MAX_VALID_RANGE_M:
+                    too_far_count += 1
                     continue
                 clean[index] = value
                 usable_count += 1
             layer_counts.append({"finite": finite_count,
                                  "usable": usable_count,
-                                 "too_near": too_near_count})
+                                 "too_near": too_near_count,
+                                 "too_far": too_far_count,
+                                 "no_return": no_return_count,
+                                 "invalid": invalid_count,
+                                 "samples": min(self.resolution, len(values)),
+                                 "read_error": 0})
             layer_cardinals.append([
-                clean[index] if index < len(clean) else None
+                (float(values[index]) if index < len(values)
+                 and values[index] is not None else None)
                 for index in cardinal_indices])
             if layer == 0:
                 layer_zero = clean
@@ -99,14 +120,28 @@ class LidarScanner:
         def distance_text(value):
             return "inf" if value is None else "%.3f" % value
 
-        counts = "/".join("%d:%d(%d near)" % (
-            layer, item["usable"], item["too_near"])
+        counts = "/".join(
+            "%d:%d/%d usable/finite,%d inf,%d near,%d far,%d invalid,%d err" % (
+                layer, item["usable"], item["finite"], item["no_return"],
+                item["too_near"], item["too_far"], item["invalid"],
+                item["read_error"])
             for layer, item in enumerate(self.last_layer_counts))
         cardinals = self.last_layer_cardinals[0]
         names = ("F", "R", "B", "L")
         compass = "/".join("%s=%s" % (name, distance_text(value))
                            for name, value in zip(names, cardinals))
-        return "usable per layer [id:count(too_near)]=%s; L0 %s" % (counts, compass)
+        return "layers [id:usable/finite,inf,near,far,invalid,error]=%s; L0 F/R/B/L %s" % (
+            counts, compass)
+
+    @staticmethod
+    def _empty_layer_counts(error):
+        return {"finite": 0, "usable": 0, "too_near": 0, "too_far": 0,
+                "no_return": 0, "invalid": 0, "samples": 0,
+                "read_error": error}
+
+    @staticmethod
+    def has_usable_returns(scan):
+        return scan is not None and any(value is not None for value in scan)
 
     def sector_clearance(self, scan, side, near=0.025, far=0.20,
                          half_angle_degrees=30):
