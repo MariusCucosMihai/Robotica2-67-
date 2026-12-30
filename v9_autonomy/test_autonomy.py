@@ -1,5 +1,6 @@
 """Run with python -m unittest from this directory. No Webots import needed."""
 import math
+import numpy  # Keep loaded while the Webots controller import is mocked.
 import unittest
 
 from floor_detection import FloorSensor, classify_floor
@@ -26,6 +27,114 @@ class ReportingTests(unittest.TestCase):
         bot.turn.assert_not_called()
         bot.transmit.assert_not_called()
         self.assertFalse(bot.probed)
+
+
+class NavigationBudgetTests(unittest.TestCase):
+    def setUp(self):
+        import sys
+        from unittest.mock import Mock, patch
+        with patch.dict(sys.modules, {"controller": Mock()}):
+            from maze_controller import MazeController
+        self.bot = Mock(finishing=False, charging=None, maze=MazeMap(),
+                        energy=60, seconds=100, irregular_walls=False,
+                        reported=set(), pose=TilePose((0,0,0)))
+        self.bot.navigator.route_to.return_value = ["south"]*5
+        self.bot.navigator.next_direction.return_value = "north"
+        self.bot.navigator.blocked = set()
+        self.bot.raw = dict(front_left=.012,front_right=.3,right_front=.25,
+                            right_rear=.25,left_front=.06,left_rear=.06)
+        self.choose = lambda: MazeController.choose(self.bot,(0,5))
+
+    def test_clear_side_preference_requires_area_and_asymmetric_beams(self):
+        self.assertEqual(self.choose(),"north")
+        self.bot.maze.freeform.add((0,5))
+        self.bot.raw["front_right"] = .14
+        self.assertEqual(self.choose(),"north")
+        self.bot.raw["front_right"] = .3
+        self.assertEqual(self.choose(),"east")
+        self.bot.maze.set_terrain((1,5),"hole")
+        self.assertEqual(self.choose(),"north")
+        self.bot.maze.freeform.clear()
+        self.choose()
+        self.assertFalse(self.bot.irregular_walls)
+
+    def test_final_frontier_preserves_exit_reserve(self):
+        self.bot.energy = 6
+        self.assertEqual(self.choose(),"north")
+        self.bot.energy = 4
+        self.assertIsNone(self.choose())
+
+    def test_short_return_takes_priority_at_low_charge(self):
+        self.bot.energy = 6
+        self.bot.navigator.route_to.return_value = ["south"]
+        self.assertIsNone(self.choose())
+
+
+class RegionTests(unittest.TestCase):
+    def test_enter_exit_and_reverse(self):
+        for colour in ("green","orange","red"):
+            maze=MazeMap()
+            maze.set_terrain((1,0),colour+" passage")
+            maze.set_terrain((4,0),"red passage")
+            for x in range(5):
+                maze.enter_region((x,0),(x+1,0))
+            self.assertEqual(maze.freeform,{(2,0),(3,0)})
+            maze.enter_region((5,0),(4,0))
+            maze.enter_region((4,0),(5,0))
+            self.assertNotIn((5,0),maze.freeform)
+            maze.enter_region((3,0),(4,0))
+            maze.enter_region((4,0),(3,0))
+            self.assertIn((3,0),maze.freeform)
+
+    def test_three_way_passage_keeps_original_approach(self):
+        maze = MazeMap()
+        maze.set_terrain((0,1),"green passage")
+        path = [(0,0),(0,1),(1,1),(0,1),(-1,1),(-1,2),(-1,1),(0,1),(0,0)]
+        for a,b in zip(path,path[1:]):
+            maze.enter_region(a,b)
+        self.assertIn((-1,2),maze.freeform)
+        self.assertNotIn((0,0),maze.freeform)
+
+    def test_contradictory_passage_only_clears_connected_mask(self):
+        maze = MazeMap()
+        maze.freeform.update([(1,1),(2,1),(4,1)])
+        maze.set_terrain((3,1),"purple passage")
+        maze.set_edge((1,1),"east","open")
+        maze.set_edge((2,1),"east","open")
+        maze.set_edge((3,1),"east","wall")
+        self.assertEqual(maze.confirmed_freeform(),{(4,1)})
+        self.assertEqual(len(maze.freeform),3)
+
+    def test_mask_includes_border_but_preserves_start(self):
+        maze=MazeMap()
+        maze.visited.update([(0,0),(1,0),(2,0)])
+        maze.set_terrain((0,0),"start")
+        maze.set_terrain((1,0),"green passage")
+        maze.freeform.add((2,0))
+        matrix=maze.submission_matrix()
+        self.assertEqual(matrix[1][1],"5")
+        self.assertEqual(matrix[1][7],"g")
+        for row in matrix:
+            self.assertEqual(row[8:],["*"]*5)
+
+    def test_adjacent_regions_do_not_toggle_on_other_passages(self):
+        for colour in ("purple","blue","yellow"):
+            maze=MazeMap()
+            maze.set_terrain((0,0),colour+" passage")
+            maze.enter_region((-1,0),(0,0))
+            maze.enter_region((0,0),(1,0))
+            self.assertFalse(maze.freeform)
+
+    def test_wide_detour_avoids_diagonal_tip(self):
+        # A thin protrusion blocks the standard 110 mm lane.
+        start,goal=(0.,0.),(.12,0.)
+        points=[(.06,y/1000) for y in range(-60,26,5)]
+        self.assertFalse(route(start,goal,start,points,exact=True))
+        path=route(start,goal,start,points,exact=True,freeform=True)
+        self.assertTrue(path)
+        for a,b in zip([start]+path,path):
+            self.assertTrue(clear(a,b,points))
+        self.assertLess(math.dist(path[-1],goal),.008)
 
 
 class GeometryTests(unittest.TestCase):

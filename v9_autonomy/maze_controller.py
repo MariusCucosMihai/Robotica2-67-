@@ -63,6 +63,8 @@ class MazeController:
         self.probed = set()
         self.collecting = False
         self.detours = 0
+        self.previous_tile = None
+        self.irregular_walls = False
         self.last_upload = -1.
         self.reopened = set()
 
@@ -402,6 +404,15 @@ class MazeController:
         trail = [self.position]
         edge = frozenset((self.pose.tile, dest))
         known = self.tracks.get(edge, ())
+        # Repeated rotation while seeking a gap can consume more energy
+        # than crossing several tiles. Cap unproductive probes without
+        # shortening the time allowed for replaying a verified route.
+        freeform = self.irregular_walls and self.pose.tile in self.maze.freeform
+        economy = not known and (freeform or (len(self.maze.visited)>=20
+                   and "contact" not in self.maze.terrain.values()))
+        closest = math.dist(self.position,goal)
+        last_gain = hw.time()
+        initial_energy = self.energy
         deadline = hw.time()+10
         waypoint = None
         progress = self.position
@@ -459,6 +470,12 @@ class MazeController:
             print("[bypass]",dest)
             deadline += 3
         while hw.time() < deadline:
+            distance_left = math.dist(self.position,goal)
+            if distance_left < closest-.008:
+                closest,last_gain = distance_left,hw.time()
+            # A planner can repeatedly rotate without ever approaching
+            # the goal. Measure net progress independently of replanning.
+            stalled = hw.time()-last_gain>2.2
             if self.floor.is_hole(self.rgb):
                 hw.stop()
                 self.tick()
@@ -471,6 +488,9 @@ class MazeController:
                     reason = "hole"
                     break
                 continue
+            if economy and stalled and initial_energy-self.energy>1.4 and distance_left>.055:
+                reason = "energy limit"
+                break
             # A second confirming view can arrive just after leaving a
             # tile centre. Hold the straight line while still in range.
             # Keep departures from contact pads and swamp transitions
@@ -504,6 +524,21 @@ class MazeController:
             # A half-wall or box can occupy the mathematical centre. Once
             # well inside the tile, settle at the offset instead of hunting.
             remaining = math.dist(self.position, goal)
+            # Free-form walls can cut across a tile centre. A reachable
+            # landing with clearance is preferable to repeated realignment.
+            # At low charge, don't retreat and replay a whole track
+            # just to centre on a tile we've already reached safely.
+            returning = (known and self.energy<13 and hw.time()-last_gain>.65
+                         and "contact" not in self.maze.terrain.values())
+            if remaining<.046 and (returning or
+                    (freeform and stalled and not known and not direct and not lane)):
+                hw.stop()
+                for _ in range(3):
+                    self.tick()
+                if not self.floor.is_hole(self.rgb) and math.dist(self.position,goal)<.05:
+                    if not known:
+                        self.tracks[edge] = trail + [self.position]
+                    return True
             if remaining < .006 or (remaining < .038 and
                     (hw.time()-since > .65 or hw.time() > deadline-2)):
                 hw.stop()
@@ -624,7 +659,8 @@ class MazeController:
             elif not direct and (waypoint is None or math.dist(self.position, waypoint) < .005 or not clear(
                     self.position, waypoint, obstacles)):
                 hw.stop()
-                path = route(self.position, goal, origin, obstacles)
+                path = route(self.position, goal, origin, obstacles,
+                             freeform=freeform and hw.time()-last_gain>1.1)
                 if not path:
                     if (math.dist(self.position, goal) <= .043 or
                             max(abs(a-b) for a,b in zip(self.position,goal)) <= .051):
@@ -751,11 +787,35 @@ class MazeController:
                     # when the time reserve is still comfortably intact.
                     self.finishing = False
                 print("[battery]", tile, self.energy)
-        if self.energy < 7 or (self.reported and home and len(home)<=2 and self.energy<11):
+        # On an unpowered course there is no distant battery to save
+        # for. Allow one last nearby frontier if home is out of range.
+        reserve = 7
+        if not routes and home and len(home)>3 and self.seconds>20:
+            reserve = 4.5
+        if self.energy < reserve or (self.reported and home and len(home)<=2 and self.energy<11):
             self.finishing = True
         if self.finishing:
             return None
         direction = nav.next_direction(tile, self.pose.heading)
+        # Prefer a clear opening to a grazing approach to an irregular
+        # wall. Leave the uncertain frontier open for a later approach.
+        # A passage alone doesn't establish irregular geometry. Keep
+        # normal half-wall handling until one beam nearly touches a wall
+        # while the other can see beyond the next tile.
+        front = self.raw["front_left"], self.raw["front_right"]
+        if tile not in self.maze.freeform:
+            self.irregular_walls = False
+        elif min(front)<.020 and max(front)>.18:
+            self.irregular_walls = True
+        if self.irregular_walls and direction == self.pose.heading and min(front)<.035:
+            for side in ("right","left"):
+                alt = self.pose.relative_direction(side)
+                other = self.maze.neighbor(tile,alt)
+                if (min(self.raw[side+"_front"],self.raw[side+"_rear"])>.14
+                        and other not in self.maze.visited and (tile,other) not in nav.blocked
+                        and self.maze.terrain.get(other)!="hole"
+                        and self.maze.edge(tile,alt) not in ("wall","hole")):
+                    return alt
         # Before backtracking out of a section, retry its partial openings
         # while still on the same side of any narrow connecting passage.
         if (direction is None or self.maze.neighbor(tile,direction) in self.maze.visited):
@@ -870,6 +930,7 @@ class MazeController:
         if math.dist(position,centre(tile)) > .015:
             raise RuntimeError("relocation outside a tile centre")
         self.pose.tile = tile
+        self.previous_tile = None
         self.position = position
         self.wheels = hw.wheel_positions()
         self.angle = angle_difference(self.pose.start_yaw,hw.yaw())
@@ -886,6 +947,9 @@ class MazeController:
             self.points.clear()
             self.turn(self.pose.heading_index*math.pi/2)
             self.observe()
+            if self.previous_tile is not None:
+                self.maze.enter_region(self.previous_tile,tile)
+                self.previous_tile = None
             print("[v9]", round(hw.time(),2), tile, self.pose.heading, self.position, flush=True)
             direction = self.choose(tile)
             if direction is None:
@@ -916,6 +980,7 @@ class MazeController:
             dest = self.maze.neighbor(tile, direction)
             if self.cross(dest):
                 self.maze.set_edge(tile, direction, "open", force=True)
+                self.previous_tile = tile
                 self.pose.advance_tile()
             else:
                 self.navigator.blocked.add((tile,dest))

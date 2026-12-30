@@ -24,6 +24,33 @@ class MazeMap:
         self.wall_tokens = defaultdict(set)
         self.offset_tokens = {}
         self.wall_hits = defaultdict(set)
+        self.freeform = set()
+        self.gateway_from = {}
+        self.region_known = {(0,0)}
+
+    def enter_region(self, previous, tile):
+        """Track Area 4 using observed passage crossings, including reversals."""
+        portals = ("green passage","red passage","orange passage")
+        if self.terrain.get(tile) in portals:
+            # A T-junction can have multiple exits on one side. Preserve
+            # the original approach even after a dead-end excursion.
+            self.gateway_from.setdefault(tile, previous)
+            self.freeform.discard(tile)
+            return
+        if tile in self.region_known:
+            return
+        self.region_known.add(tile)
+        if self.terrain.get(tile) in ("blue passage","yellow passage","purple passage"):
+            return
+        if self.terrain.get(previous) in portals:
+            entry = self.gateway_from.get(previous)
+            if entry is None:
+                return
+            inside = (entry in self.freeform) != (entry != tile)
+        else:
+            inside = previous in self.freeform
+        if inside:
+            self.freeform.add(tile)
 
     def trace_walls(self, position, angle, readings):
         """Collect half-wall evidence separately from navigation decisions."""
@@ -180,6 +207,21 @@ class MazeMap:
             })
         return {"tiles": result, "current": list(current_tile) if current_tile else None}
 
+    def confirmed_freeform(self):
+        """Keep measured walls where a second passage contradicts Area 4."""
+        confirmed = self.freeform.copy()
+        outside = ("blue passage", "yellow passage", "purple passage")
+        pending = [tile for tile in confirmed
+                   if any(self.terrain.get(other) in outside
+                          for other, _ in self.open_neighbors(tile))]
+        while pending:
+            tile = pending.pop()
+            if tile in confirmed:
+                confirmed.remove(tile)
+                pending.extend(other for other, _ in self.open_neighbors(tile)
+                               if other in confirmed)
+        return confirmed
+
     def submission_matrix(self):
         """Build the official (4H+1)x(4W+1) quarter-tile map matrix."""
         if not self.visited:
@@ -249,5 +291,12 @@ class MazeMap:
             if 0<=rr<rows and 0<=cc<cols:
                 old = matrix[rr][cc]
                 matrix[rr][cc] = token if old in ("0","1") else old+token
+        # Section 5.6.10c includes the border of Area 4. Only mask
+        # positions entered via a known passage, never an inferred rectangle.
+        for x,y in self.confirmed_freeform():
+            if (x,y) in mapped_tiles:
+                r,c = (max_y-y)*4,(x-min_x)*4
+                for row in matrix[r:r+5]:
+                    row[c:c+5] = ["*"]*5
         return matrix
 

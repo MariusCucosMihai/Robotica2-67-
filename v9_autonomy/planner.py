@@ -50,12 +50,19 @@ def clear(a, b, points):
     return True
 
 
-def route(start, goal, source, points, exact=False):
+def route(start, goal, source, points, exact=False, freeform=False):
     """A* inside the two tiles. Prefer centre, accept a reachable offset."""
     if clear(start, goal, points):
         return [goal]
     lo = [min(a,b)-TILE_SIZE_M/2+.005 for a,b in zip(source, goal)]
     hi = [max(a,b)+TILE_SIZE_M/2-.005 for a,b in zip(source, goal)]
+    if freeform:
+        # Permit a diagonal around a protrusion beyond the normal
+        # half-width lane. Live floor sensing remains active throughout.
+        for axis in (0,1):
+            if source[axis]==goal[axis]:
+                lo[axis] -= .035
+                hi[axis] += .035
     queue = [(math.dist(start, goal), 0., start)]
     parent = {start: None}
     cost = {start: 0.}
@@ -67,8 +74,8 @@ def route(start, goal, source, points, exact=False):
         if g > cost[node]:
             continue
         distance = math.dist(node, goal)
-        if distance <= (.007 if exact else .043) and g + 4*distance < best:
-            best, finish = g + 4*distance, node
+        if distance <= (.007 if exact else .043) and g + (1.5 if freeform else 4)*distance < best:
+            best, finish = g + (1.5 if freeform else 4)*distance, node
         for i,j in ((1,0),(-1,0),(0,1),(0,-1),(1,1),(1,-1),(-1,1),(-1,-1)):
             nxt = round(node[0]+i*STEP, 4), round(node[1]+j*STEP, 4)
             if not (lo[0] <= nxt[0] <= hi[0] and lo[1] <= nxt[1] <= hi[1]):
