@@ -121,7 +121,7 @@ def geometry(world, radius=37, simulation=False, curved_tiles=None):
     return width,height,start,possible,checkpoints,holes
 
 
-def audit(folder, world):
+def measure(folder, world):
     curves = set()
     w,h,start,possible,checks,holes = geometry(world,curved_tiles=curves)
     visited = set()
@@ -139,18 +139,28 @@ def audit(folder, world):
             visited.add((round(x),round(z)))
     if t is None:
         raise RuntimeError(f"No trajectory in {folder}. Check match.log and webots.log")
-    print(world.stem,len(visited & possible),"/",len(possible),"missed",sorted(possible-visited),
-          "extra",sorted(visited-possible),"checks",int(n)-1,"/",len(checks & possible),"accessible",
-          "curved tiles",len(curves & possible & visited),"/",len(curves & possible),
-          "time",t,"home",at_home,"battery",battery,"map",sent,
-          "exit","Successful Exit" in events,
-          "correct targets",sum("Successful Target Type Correct" in e for e in events),
-          "correct faces",sum("Successful Victim Type Correct" in e for e in events),
-          "errors",sum("misidentif" in e.lower() for e in events),
-          "relocations",(folder/"robot.log").read_text().count("[relocated]"),
-          next((e for e in events if e.startswith("Map Correctness")), ""), flush=True)
+    return dict(tiles=len(visited & possible), reachable=len(possible),
+                missed=sorted(possible-visited), extra=sorted(visited-possible),
+                checks=int(n)-1, checkpoints=len(checks & possible),
+                curves=len(curves & possible & visited), curved=len(curves & possible),
+                seconds=float(t), home=at_home=="True", battery=float(battery), sent=sent=="True",
+                exited="Successful Exit" in events,
+                rings=sum("Successful Target Type Correct" in e for e in events),
+                faces=sum("Successful Victim Type Correct" in e for e in events),
+                errors=sum("misidentif" in e.lower() for e in events),
+                relocations=(folder/"robot.log").read_text().count("[relocated]"),
+                accuracy=next((e.split()[-1] for e in events if e.startswith("Map Correctness")), ""),
+                score=next((float(line.split()[1]) for line in reversed(lines)
+                            if line.startswith("SCORE ")), None))
 
 
+def audit(folder, world):
+    result = measure(folder, world)
+    print(world.stem, ("{tiles} / {reachable} missed {missed} extra {extra} "
+          "checks {checks} / {checkpoints} accessible curved tiles {curves} / {curved} "
+          "time {seconds} home {home} battery {battery} map {sent} exit {exited} "
+          "correct targets {rings} correct faces {faces} errors {errors} relocations {relocations} "
+          "Map Correctness {accuracy} score {score}").format(**result), flush=True)
 if __name__ == "__main__":
     for directory in sys.argv[1:]:
         folder = Path(directory)
