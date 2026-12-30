@@ -1,0 +1,17 @@
+Component,Device name,Source,Configuration,New or reused,Kit or custom,Simulator points,Monetary price
+Distance Sensor 1,dsFL,Erebus Robot Customizer,[],Team to confirm,Simulator component,50,Virtual
+Distance Sensor 2,dsFR,Erebus Robot Customizer,[],Team to confirm,Simulator component,50,Virtual
+Distance Sensor 3,dsLL,Erebus Robot Customizer,[],Team to confirm,Simulator component,50,Virtual
+Distance Sensor 4,dsLR,Erebus Robot Customizer,[],Team to confirm,Simulator component,50,Virtual
+Wheel 1,wheel1,Erebus Robot Customizer,[],Team to confirm,Simulator component,300,Virtual
+Wheel 2,wheel2,Erebus Robot Customizer,[],Team to confirm,Simulator component,300,Virtual
+Distance Sensor 5,dsRL,Erebus Robot Customizer,[],Team to confirm,Simulator component,50,Virtual
+Distance Sensor 6,dsRR,Erebus Robot Customizer,[],Team to confirm,Simulator component,50,Virtual
+Distance Sensor 7,dsB,Erebus Robot Customizer,[],Team to confirm,Simulator component,50,Virtual
+camera1,camera_left,Erebus Robot Customizer,"[64, 64]",Team to confirm,Simulator component,700,Virtual
+camera2,camera_right,Erebus Robot Customizer,"[64, 64]",Team to confirm,Simulator component,700,Virtual
+colsensor,colour_sensor,Erebus Robot Customizer,[],Team to confirm,Simulator component,100,Virtual
+iu,inertial_unit,Erebus Robot Customizer,[],Team to confirm,Simulator component,100,Virtual
+gyro,gyro,Erebus Robot Customizer,[],Team to confirm,Simulator component,100,Virtual
+acc,accelerometer,Erebus Robot Customizer,[],Team to confirm,Simulator component,100,Virtual
+gps,gps,Erebus Robot Customizer,[],Team to confirm,Simulator component,250,Virtual

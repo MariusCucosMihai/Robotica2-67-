@@ -58,7 +58,36 @@ Run `python fast_routes.py world3 world4 mapping_example_3` for a CPU-only check
 
 Camera replay took 18.5 seconds for 36,460 frames across the four competition recordings, compared with about 742 seconds for capture. This speeds up detector iteration only.
 
-## Competition scoring and sign audit
+## Latest half-wall and sign tests
+
+See [competition readiness](READINESS.md) and [v9 components](v9_components.csv). D1R1 through D2R2 are practice benchmarks from the local game/worlds directory. Section 5.3 of Regole.pdf states that the actual competition worlds are revealed just before play. The tests below used the local R2023b installation and isolated Erebus 27 supervisor, without a remote controller connection.
+
+Controller 937129d projects camera samples into 5 mm bands at quarter-wall positions. It combines independent frames, requires three consistent samples per band and keeps conflicting evidence out of reports. The cameras can scan from offset lanes. Short approaches are limited by range, time, terrain and energy. Backtracking may collect a nearby ring once a station is known. The upload uses no world files.
+
+| Practice world | Estimated tiles | Checks | Real faces | Valid rings | Map | Score |
+| --- | --- | --- | --- | --- | --- | --- |
+| 2027_d1r1 | 26/26 | 2/2 | 7/8 | 5/5 | 95.74% | 650.05 |
+| 2027_d1r2 | 25/25 | 2/2 | 6/6 | 4/6 | 78.51% | 747.71 |
+| 2027_d2r1 | 29/29 | 2/2 | 1/12 | 2/9 | 73.12% | 273.64 |
+| 2027_d2r2 | 22/22 | 1/1 | 3/17 | 4/12 | 51.75% | 434.63 |
+
+All four runs returned home with zero misidentifications and zero relocations. The score rose from 1909.24 to 2106.03 while the number of credited signs stayed at 32. The D2 runs traded three faces for three rings. Do not infer repeatability from a single run.
+
+Run `python reachability.py <match-folder> [<match-folder> ...] --prior <previous-batch-directory>` to generate reachability.csv. Repeat --prior for other batches. It checks matching world files and compares the real supervisor tracks with each sign's facing direction and 60 mm radius. An asterisk in console output means confirmed by vision. "In range" and "prior pass" show physical proximity only. "Estimated" uses a start-connected 37 mm radius clearance model. "Tight" only passes at 35 mm. "Blocked estimate" fails both. These estimates are conservative near holes and omit wheel and turning dynamics. The CSV also records the 42 mm result. Ignore Fake and InvalidRing rows when counting missed valid signs.
+
+### Other worlds on the same upload
+
+| World | Estimated tiles | Checks | Map | Score | Home |
+| --- | --- | --- | --- | --- | --- |
+| mapping_example_1 | 14/14 | 2/2 | 95.50% | 507.52 | Yes |
+| mapping_example_2 | 16/20 | 1/1 | 62.29% | 87.37 | No |
+| mapping_example_3 | 22/22 | 2/2 | 48.39% | 232.56 | Yes |
+| world3 | 45/76 | 2/4 | 71.65% | 183.66 | No |
+| world4 | 45/99 | 2/4 | 18.38% | 48.82 | No |
+
+The three field exits were at 6.60%, 2.89% and 6.68% battery respectively. The local span_review.zip stores all nine matches, the tested bundle and the offline reachability analysis. No supervisor relocation or misidentification occurred in these runs.
+
+## Previous competition scoring and sign audit
 
 Run the following from this folder, choosing a fresh output directory.
 
