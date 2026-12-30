@@ -1,0 +1,11 @@
+__pycache__/
+live_map.json
+submitted_map.json
+
+recordings/
+route_tests/
+camera_review.html
+decoy_comparison.png
+competition_signs.csv
+competition_review.zip
+*_runs.zip

@@ -1,0 +1,117 @@
+"""Offline-only checks using the supervisor trajectory and world geometry.
+
+This file is excluded from the robot upload. Coordinates here are Webots tile
+indices (x,z), independent of controller heading, map estimates and GPS jitter.
+"""
+from pathlib import Path
+import ast
+import math
+import re
+import sys
+
+import cv2
+import numpy as np
+
+
+def geometry(world, radius=37, simulation=False, curved_tiles=None):
+    text = world.read_text()
+    width, height = (int(re.search(key+r" (\d+)", text)[1]) for key in ("width","height"))
+    grid = np.zeros((height*120+1,width*120+1),np.uint8)
+    grid[[0,-1],:] = 1
+    grid[:,[0,-1]] = 1
+    holes, checkpoints = set(), set()
+    floor = {}
+
+    def walls(x, z, size, sides):
+        corners = [(x,z),(x+size,z),(x+size,z+size),(x,z+size),(x,z)]
+        for a,b,w in zip(corners,corners[1:],sides):
+            if w:
+                cv2.line(grid,a,b,1,10)
+
+    for tile in re.findall(r"DEF \w+ (?:worldTile|halfTile) {(.*?)}", text,re.S):
+        fields = dict(re.findall(r"(\w+) (\w+)",tile))
+        x,z = key = int(fields["xPos"]),int(fields["zPos"])
+        if fields["start"]=="TRUE":
+            start = key
+            heading = next((i for i,k in enumerate(("top","right","bottom","left"))
+                            if fields[k+"Wall"]=="0"),0)
+        floor[key] = next((k for k in ("checkpoint","contact","swamp")
+                           if fields.get(k)=="TRUE"),"floor")
+        if fields["checkpoint"]=="TRUE":
+            checkpoints.add(key)
+        if fields["floor"]=="FALSE" or fields["trap"]=="TRUE":
+            holes.add(key)
+            floor[key] = "hole"
+        walls(x*120,z*120,120,[int(fields[k+"Wall"]) for k in ("top","right","bottom","left")])
+        for i, side in enumerate(re.findall(r"tile\dWalls \[(.*?)\]",tile)):
+            walls(x*120+i%2*60,z*120+i//2*60,60,map(int,side.split(",")))
+        # curvedWall.proto uses a 55-65 mm annular quarter around
+        # one corner of each 60 mm quadrant, with Webots Y-up rotation.
+        curves = re.search(r"curve\s*\[([^\]]+)\]",tile)
+        if curves:
+            for i,rot in enumerate(map(int,curves[1].split(","))):
+                if not rot:
+                    continue
+                if curved_tiles is not None:
+                    curved_tiles.add(key)
+                dx,dz = [(0,60),(0,0),(60,0),(60,60)][rot-1]
+                start_angle = [-90,0,90,180][rot-1]
+                origin = x*120+i%2*60+dx,z*120+i//2*60+dz
+                cv2.ellipse(grid,origin,(60,60),0,start_angle,start_angle+90,1,10)
+    for p,r,b in re.findall(r"DEF OBSTACLE\d+ Solid {\s*translation ([^\n]+)\s+rotation ([^\n]+).*?size ([^\n]+)",text,re.S):
+        x,_,z = map(float,p.split())
+        w,_,h = map(float,b.split())
+        box = cv2.boxPoints(((x*1000+60*(width+1), z*1000+60*(height+1)),
+                             (w*1000,h*1000),-math.degrees(float(r.split()[-1]))))
+        cv2.fillConvexPoly(grid,np.rint(box).astype(np.int32),1)
+    if simulation:
+        return grid,floor,start,heading
+    for x,z in holes:
+        grid[z*120:z*120+120,x*120:x*120+120]=1
+    distance = cv2.distanceTransform(1-grid, cv2.DIST_L2, cv2.DIST_MASK_PRECISE)
+    _,labels = cv2.connectedComponents((distance>radius).astype(np.uint8),connectivity=4)
+    home = labels[start[1]*120+60,start[0]*120+60]
+    assert home
+    possible = set()
+    for x in range(width):
+        for z in range(height):
+            if np.any(labels[z*120+5:z*120+115,x*120+5:x*120+115]==home):
+                possible.add((x,z))
+    return width,height,start,possible,checkpoints,holes
+
+
+def audit(folder, world):
+    curves = set()
+    w,h,start,possible,checks,holes = geometry(world,curved_tiles=curves)
+    visited = set()
+    lines = (folder/"match.log").read_text().splitlines()
+    events = []
+    t = n = None
+    for line in lines:
+        if line.startswith("HISTORY "):
+            events = [entry[1] for entry in ast.literal_eval(line[8:])]
+        if not line.startswith("TRACK "):
+            continue
+        _,t,x,y,z,battery,n,at_home,sent = line.split()
+        x,z = float(x)/.12+w/2,float(z)/.12+h/2
+        if max(abs(x-round(x)),abs(z-round(z))) < .46:
+            visited.add((round(x),round(z)))
+    if t is None:
+        raise RuntimeError(f"No trajectory in {folder}. Check match.log and webots.log")
+    print(world.stem,len(visited & possible),"/",len(possible),"missed",sorted(possible-visited),
+          "extra",sorted(visited-possible),"checks",int(n)-1,"/",len(checks & possible),"accessible",
+          "curved tiles",len(curves & possible & visited),"/",len(curves & possible),
+          "time",t,"home",at_home,"battery",battery,"map",sent,
+          "exit","Successful Exit" in events,
+          "correct targets",sum("Successful Target Type Correct" in e for e in events),
+          "correct faces",sum("Successful Victim Type Correct" in e for e in events),
+          "errors",sum("misidentif" in e.lower() for e in events),
+          "relocations",(folder/"robot.log").read_text().count("[relocated]"),
+          next((e for e in events if e.startswith("Map Correctness")), ""), flush=True)
+
+
+if __name__ == "__main__":
+    for directory in sys.argv[1:]:
+        folder = Path(directory)
+        world = folder/"game/worlds"/(folder.name.split("_",2)[-1]+".wbt")
+        audit(folder, world)
