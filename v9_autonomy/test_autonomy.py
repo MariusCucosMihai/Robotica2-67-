@@ -43,6 +43,7 @@ class NavigationBudgetTests(unittest.TestCase):
         self.bot.navigator.blocked = set()
         self.bot.raw = dict(front_left=.012,front_right=.3,right_front=.25,
                             right_rear=.25,left_front=.06,left_rear=.06)
+        self.observe = lambda: MazeController.observe(self.bot)
         self.choose = lambda: MazeController.choose(self.bot,(0,5))
 
     def test_clear_side_preference_requires_area_and_asymmetric_beams(self):
@@ -62,6 +63,70 @@ class NavigationBudgetTests(unittest.TestCase):
         self.bot.energy = 6
         self.assertEqual(self.choose(),"north")
         self.bot.energy = 4
+        self.assertIsNone(self.choose())
+
+    def test_off_center_reopening_uses_both_beams_and_skips_wall_drawing(self):
+        bot = self.bot
+        bot.position = (-.013,-.0046)
+        bot.maze.set_terrain((0,0),"start")
+        bot.maze.set_edge((0,0),"north","wall")
+        bot.reopened, bot.partial = set(), set()
+        bot.last_upload = 0
+        bot.hardware.time.return_value = 0
+        bot.raw.update(front_left=.414,front_right=.12)
+        self.observe()
+        self.assertEqual(bot.maze.edge((0,0),"north"),"wall")
+        bot.raw["front_right"] = .233
+        self.observe()
+        self.assertEqual(bot.maze.edge((0,0),"north"),"unknown")
+        self.assertIn(((0,0),(0,1)),bot.reopened)
+        self.assertFalse(any(bot.maze.wall_segments.values()))
+
+    def test_large_offset_requires_longer_rays(self):
+        bot = self.bot
+        bot.position = (-.0211,-.0086)
+        bot.maze.set_terrain((0,0),"start")
+        bot.maze.set_edge((0,0),"north","wall")
+        bot.reopened, bot.partial = set(), set()
+        bot.last_upload = 0
+        bot.hardware.time.return_value = 0
+        bot.raw.update(front_left=.436,front_right=.233)
+        self.observe()
+        self.assertFalse(bot.reopened)
+        bot.raw["front_right"] = .438
+        self.observe()
+        self.assertIn(((0,0),(0,1)),bot.reopened)
+
+    def test_clear_side_with_more_room_wins(self):
+        self.bot.maze.freeform.add((0,5))
+        self.bot.raw.update(left_front=.8,left_rear=.8)
+        self.assertEqual(self.choose(),"west")
+
+    def test_edge_visit_keeps_one_offset_retry_until_verified(self):
+        bot = self.bot
+        a,b = (0,5),(0,6)
+        edge = frozenset((a,b))
+        bot.maze.visited.update((a,b))
+        bot.navigator.next_direction.return_value = "south"
+        bot.maze.visited.add((0,4))
+        bot.navigator.blocked.update(((a,b),(b,a)))
+        bot.reopened = {(a,b)}
+        bot.recheck = {(a,b)}
+        bot.tracks = {edge:[(0.,.6),(0.,.72)]}
+        bot.partial = {edge}
+        bot.retried = set()
+        self.assertEqual(self.choose(),"south")
+        bot.tracks.clear()
+        self.assertEqual(self.choose(),"north")
+        self.assertIn(edge,bot.retried)
+        self.assertFalse(bot.navigator.blocked)
+        self.assertEqual(self.choose(),"south")
+
+    def test_low_charge_requires_a_clear_unvisited_straight_exit(self):
+        self.bot.energy = 4.2
+        self.bot.raw.update(front_left=.7,front_right=.7)
+        self.assertEqual(self.choose(),"north")
+        self.bot.maze.visited.add((0,6))
         self.assertIsNone(self.choose())
 
     def test_short_return_takes_priority_at_low_charge(self):

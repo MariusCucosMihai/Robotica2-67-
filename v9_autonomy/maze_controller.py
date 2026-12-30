@@ -262,7 +262,18 @@ class MazeController:
             samples.append(self.raw)
         d = {k: statistics.median(s[k] for s in samples) for k in self.raw}
         tile = self.pose.tile
-        if math.dist(self.position, centre(tile)) < .012:
+        offset = math.dist(self.position, centre(tile))
+        # Centimetre-scale drift can put a valid head-on view just beyond
+        # the wall drawing tolerance. Reopen only on two long clear rays.
+        if (.012 <= offset < .025
+                and min(d["front_left"],d["front_right"])>(.19 if offset<.017 else .30)
+                and self.maze.reconsider_wall(tile,self.pose.heading,
+                                              (d["front_left"],d["front_right"]))):
+            neighbor = self.maze.neighbor(tile,self.pose.heading)
+            self.reopened.add((tile,neighbor))
+            self.partial.add(frozenset((tile,neighbor)))
+            print("[offset reopening]",tile,neighbor)
+        if offset < .012:
             self.maze.record_sensor_geometry(tile, self.pose.heading, d,
                                              self.hardware.position(), self.pose)
             for view, pair in (("front", ("front_left", "front_right")),
@@ -296,7 +307,7 @@ class MazeController:
             self._write_map()
             self.last_upload = self.hardware.time()
 
-    def retreat(self, trail):
+    def retreat(self, trail, scan_edge=False):
         """Reverse the measured trajectory, including detour turns."""
         hw = self.hardware
         deadline = hw.time()+14
@@ -334,6 +345,22 @@ class MazeController:
                     if self.raw["back"] < .014:
                         raise Pinned(f"rear contact at {self.position}, target {target}")
                     continue
+                # During a failed straight probe the return track can
+                # pass within reporting range of a quarter-wall ring.
+                if (scan_edge and self.energy>25 and self.seconds>50
+                        and "contact" in self.maze.terrain.values()
+                        and not self.floor.is_hole(self.rgb)):
+                    for key,(sign,code) in list(self.reader.signs.items()):
+                        if (len(key)==3 and code in "FPCO" and key not in self.reported
+                                and math.dist(self.position,sign)<.056
+                                and sum((a-b)*v for a,b,v in zip(
+                                    sign,self.position,VECTORS[key[-1]]))>.035):
+                            before = hw.time()
+                            self.transmit(key,sign,code)
+                            deadline += hw.time()-before
+                            moved = hw.time()
+                            scan_edge = False
+                            break
                 correction = 4*error
                 hw.set_wheels(-1.7+correction, -1.7-correction)
                 self.tick()
@@ -404,6 +431,25 @@ class MazeController:
         trail = [self.position]
         edge = frozenset((self.pose.tile, dest))
         known = self.tracks.get(edge, ())
+        # An offset landing behind the centre line can put the side
+        # beams against the preceding partition. Advance on the two
+        # clear forward rays and re-sample before selecting a bypass.
+        fresh_offset = ((self.pose.tile,dest) in self.reopened and not known
+                        and edge not in self.retried and math.dist(self.position,origin)>=.012)
+        if fresh_offset:
+            dx,dy = VECTORS[self.pose.heading]
+            for _ in range(32):
+                along = (self.position[0]-origin[0])*dx+(self.position[1]-origin[1])*dy
+                if (along>=.005 or self.floor.is_hole(self.rgb)
+                        or min(self.raw["front_left"],self.raw["front_right"])<.075):
+                    break
+                hw.set_wheels(1.25,1.25)
+                self.tick()
+            hw.stop()
+            for _ in range(4):
+                self.tick()
+            trail.append(self.position)
+            print("[offset scan]",self.position,self.raw)
         # Repeated rotation while seeking a gap can consume more energy
         # than crossing several tiles. Cap unproductive probes without
         # shortening the time allowed for replaying a verified route.
@@ -452,7 +498,8 @@ class MazeController:
                 # Replay the verified path to an offset junction before
                 # attempting any motion toward its obstructed centre.
                 return self.replay(known, goal)
-        if ((self.pose.tile,dest) in self.reopened and edge in self.retried
+        if ((self.pose.tile,dest) in self.reopened
+                and (edge in self.retried or fresh_offset)
                 and not known and not cap and min(fl,fr) > .16):
             # Approach parallel to a clear side of an internal partition.
             # Stay off the centre line until the far surface is visible.
@@ -702,7 +749,19 @@ class MazeController:
                 self.tracks[edge] = trail + [self.position]
                 return True
         print("[v9] blocked", dest, reason, self.position, flush=True)
-        self.retreat(trail)
+        # Free a wedged wheel before trying to pivot on the contact.
+        if reason == "stall" and not known and math.dist(self.position,origin)>.03:
+            start = self.position
+            for _ in range(18):
+                if (self.raw["back"]<.04 or math.dist(self.position,start)>.014
+                        or math.dist(self.position,origin) >= math.dist(start,origin)+.002):
+                    break
+                hw.set_wheels(-2.,-2.)
+                self.tick()
+            hw.stop()
+            while len(trail)>1 and math.dist(self.position,trail[-2]) < math.dist(self.position,trail[-1]):
+                trail.pop()
+        self.retreat(trail, scan_edge=reason=="limited clearance" and dest in self.maze.visited)
         if (not known and edge not in self.retried and reason != "hole" and max(fl,fr) > .125
                 and self.maze.terrain.get(dest) != "hole"):
             self.recheck.add((self.pose.tile,dest))
@@ -792,6 +851,10 @@ class MazeController:
         reserve = 7
         if not routes and home and len(home)>3 and self.seconds>20:
             reserve = 4.5
+            if (self.energy >= 4 and min(self.raw["front_left"],self.raw["front_right"])>.35
+                    and nav.next_direction(tile,self.pose.heading)==self.pose.heading
+                    and self.maze.neighbor(tile,self.pose.heading) not in self.maze.visited):
+                reserve = 4
         if self.energy < reserve or (self.reported and home and len(home)<=2 and self.energy<11):
             self.finishing = True
         if self.finishing:
@@ -808,7 +871,9 @@ class MazeController:
         elif min(front)<.020 and max(front)>.18:
             self.irregular_walls = True
         if self.irregular_walls and direction == self.pose.heading and min(front)<.035:
-            for side in ("right","left"):
+            def clearance(side):
+                return min(self.raw[side+"_front"],self.raw[side+"_rear"])
+            for side in sorted(("right","left"),key=clearance,reverse=True):
                 alt = self.pose.relative_direction(side)
                 other = self.maze.neighbor(tile,alt)
                 if (min(self.raw[side+"_front"],self.raw[side+"_rear"])>.14
@@ -822,7 +887,8 @@ class MazeController:
             for candidate in DIRECTIONS:
                 other = self.maze.neighbor(tile,candidate)
                 if ((tile,other) in self.recheck and frozenset((tile,other)) in self.partial
-                        and other not in self.maze.visited
+                        and (other not in self.maze.visited or
+                             ((tile,other) in self.reopened and frozenset((tile,other)) not in self.tracks))
                         and self.maze.terrain.get(other) != "hole"
                         and self.maze.edge(tile,candidate) != "wall"):
                     self.recheck.remove((tile,other))
