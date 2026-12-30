@@ -29,7 +29,11 @@ def geometry(world, radius=37, simulation=False, curved_tiles=None):
                 cv2.line(grid,a,b,1,10)
 
     for tile in re.findall(r"DEF \w+ (?:worldTile|halfTile) {(.*?)}", text,re.S):
-        fields = dict(re.findall(r"(\w+) (\w+)",tile))
+        # Webots saves sparse worlds without fields equal to PROTO defaults.
+        fields = dict(xPos="0",zPos="0",floor="FALSE",trap="FALSE",
+                      checkpoint="FALSE",start="FALSE",topWall="0",
+                      rightWall="0",bottomWall="0",leftWall="0")
+        fields.update(re.findall(r"(\w+) (\w+)",tile))
         x,z = key = int(fields["xPos"]),int(fields["zPos"])
         if fields["start"]=="TRUE":
             start = key
@@ -43,13 +47,14 @@ def geometry(world, radius=37, simulation=False, curved_tiles=None):
             holes.add(key)
             floor[key] = "hole"
         walls(x*120,z*120,120,[int(fields[k+"Wall"]) for k in ("top","right","bottom","left")])
-        for i, side in enumerate(re.findall(r"tile\dWalls \[(.*?)\]",tile)):
-            walls(x*120+i%2*60,z*120+i//2*60,60,map(int,side.split(",")))
+        for number, side in re.findall(r"tile([1-4])Walls\s*\[([^\]]+)\]",tile):
+            i = int(number)-1
+            walls(x*120+i%2*60,z*120+i//2*60,60,map(int,re.findall(r"\d+",side)))
         # curvedWall.proto uses a 55-65 mm annular quarter around
         # one corner of each 60 mm quadrant, with Webots Y-up rotation.
         curves = re.search(r"curve\s*\[([^\]]+)\]",tile)
         if curves:
-            for i,rot in enumerate(map(int,curves[1].split(","))):
+            for i,rot in enumerate(map(int,re.findall(r"\d+",curves[1]))):
                 if not rot:
                     continue
                 if curved_tiles is not None:
