@@ -1,0 +1,20 @@
+import math
+import unittest
+import numpy as np
+from reachability import normal, reachable
+
+
+class SignAccessTests(unittest.TestCase):
+    def test_wall_orientation_ignores_face_roll(self):
+        np.testing.assert_allclose(normal("0 0 1 2.094"),(0,-1),atol=1e-6)
+        np.testing.assert_allclose(normal(f"0 1 0 {math.pi/2}"),(-1,0),atol=1e-6)
+
+    def test_sealed_section_and_hole(self):
+        grid=np.zeros((121,361),np.uint8)
+        grid[[0,-1],:]=1
+        grid[:,[0,-1]]=1
+        for sealed in (True,False):
+            grid[:,120]=int(sealed)
+            region=reachable(grid,{},(0,0),37)
+            self.assertEqual(bool(region[60,300]),not sealed)
+        self.assertFalse(reachable(grid,{(1,0):"hole"},(0,0),37)[60,300])

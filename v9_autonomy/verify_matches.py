@@ -19,7 +19,7 @@ HERE = Path(__file__).resolve().parent
 GAME = HERE.parent/"Erebus-27.0.0"/"game"
 WORLDS = ["mapping_example_1","2027_d1r1","2027_d1r2","2027_d2r1","2027_d2r2"]
 
-EXTRA_WORLDS = ["world1","world2","world3","world4","mapping_example_3","NewPassages"]
+EXTRA_WORLDS = ["world1","world2","world3","world4","mapping_example_2","mapping_example_3","NewPassages"]
 
 PROBE = """
 from pathlib import Path
