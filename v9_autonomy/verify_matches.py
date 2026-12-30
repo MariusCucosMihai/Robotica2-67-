@@ -68,12 +68,12 @@ finally:
 """
 
 
-def run(engine, directory, name, bundle):
+def run(engine, directory, name, bundle, tcp_port=None, trace_calls=False):
     directory.mkdir()
     game = directory/"game"
     shutil.copytree(GAME,game,ignore=shutil.ignore_patterns("__pycache__","logs","_avast_"))
     supervisor = game/"controllers/MainSupervisor"
-    (supervisor/"config.txt").write_text("1,0,0,0,0,0,uri:,0,,,0,0")
+    (supervisor/"config.txt").write_text(f"1,0,0,0,{int(bool(tcp_port))},0,uri:,0,,,0,0")
     (supervisor/"probe.py").write_text(PROBE)
     entry = supervisor/"MainSupervisor.py"
     source = entry.read_text(encoding="utf-8")
@@ -106,6 +106,16 @@ def capture_frame(t,position,angle,cameras):
         code = code.replace("integrate(self.points,", r"capture_frame(hw.time(),self.position,self.angle,self.reader.cameras)\n        integrate(self.points,")
         code = code.replace('from sensors import DistanceSensors',r'from __main__ import capture_frame,frames\nfrom sensors import DistanceSensors')
         code = code.replace("self._submit_map()", r"frames.flush()\n        self._submit_map()")
+    if trace_calls:
+        shutil.copyfile(HERE/"device_replay.py", robot.parent/"device_replay.py")
+        code = code.replace("import types", """import types
+import controller, device_replay, atexit
+_real_robot = controller.Robot
+def traced_robot():
+    device = device_replay.record(_real_robot())
+    atexit.register(device.stream.file.close)
+    return device
+controller.Robot = traced_robot""",1)
     robot.write_text(code)
     world = game/"worlds"/(name+".wbt")
     # No browser window is needed for scripted matches.
@@ -120,14 +130,38 @@ def capture_frame(t,position,angle,cameras):
         info.wShowWindow = subprocess.SW_HIDE
         options["startupinfo"] = info
     with (directory/"webots.log").open("w") as log:
-        subprocess.run(args,cwd=directory,stdout=log,stderr=subprocess.STDOUT,
-                       check=True,**options)
+        if tcp_port:
+            args.insert(1, f"--port={tcp_port}")
+            with subprocess.Popen(args,cwd=directory,stdout=log,stderr=subprocess.STDOUT,
+                                  **options) as server:
+                client = [str(engine.with_name("webots-controller.exe")), "--protocol=tcp",
+                          "--ip-address=127.0.0.1", f"--port={tcp_port}",
+                          "--robot-name=Erebus_Bot", str(robot)]
+                try:
+                    deadline = time.monotonic()+120
+                    while not (directory/"match.log").exists():
+                        if server.poll() is not None or time.monotonic()>deadline:
+                            raise RuntimeError("Supervisor did not start")
+                        time.sleep(.2)
+                    with (directory/"client.log").open("w") as stream:
+                        subprocess.run(client,cwd=robot.parent,stdout=stream,
+                                       stderr=subprocess.STDOUT,timeout=730,check=True,**options)
+                    if server.wait(timeout=45):
+                        raise RuntimeError("Webots exited unsuccessfully")
+                finally:
+                    if server.poll() is None:
+                        server.terminate()
+        else:
+            subprocess.run(args,cwd=directory,stdout=log,stderr=subprocess.STDOUT,
+                           check=True,**options)
     print(name, "wall seconds",round(time.perf_counter()-started,2),flush=True)
     audit(directory, world)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--trace", action="store_true", help="Save exact Webots device calls for offline replay")
+    parser.add_argument("--tcp-port", type=int, help="Rehearse Webots external controller over loopback TCP")
     parser.add_argument("--output",type=Path)
     parser.add_argument("--engine",type=Path,default=Path(os.environ.get(
         "WEBOTS_HOME","C:/Program Files/Webots"))/"msys64/mingw64/bin/webots.exe")
@@ -140,4 +174,4 @@ if __name__ == "__main__":
     for name in args.maps or WORLDS:
         if name not in WORLDS + EXTRA_WORLDS:
             parser.error("Unknown world")
-        run(args.engine, output.resolve()/("v9_match_"+name), name, bundle)
+        run(args.engine, output.resolve()/("v9_match_"+name), name, bundle, args.tcp_port,args.trace)

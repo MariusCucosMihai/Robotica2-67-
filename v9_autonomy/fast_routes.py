@@ -1,5 +1,8 @@
 """Offline v9 route smoke test. Never included in the Erebus upload."""
 import argparse
+import random
+import re
+import hashlib
 import contextlib
 import math
 from pathlib import Path
@@ -38,13 +41,14 @@ class SimDevice(Device):
     def getValue(self):
         if self.name.startswith("wheel"):
             return self.bot.enc[self.name[:6]]
-        return self.bot.ranges[self.name]
+        value = self.bot.ranges[self.name]
+        return max(0.,min(.8,value+self.bot.jitter())) if self.bot.noise else value
 
     def getImage(self):
         bot = self.bot
         pos = bot.tile(bot.x+.037*math.sin(bot.angle),bot.y+.037*math.cos(bot.angle))
         return {"hole":(20,20,20),"checkpoint":(224,225,225),
-                "contact":(0,200,200),"swamp":(189,155,87)}.get(bot.floor.get(pos),(210,210,210))
+                "contact":(0,200,200),"swamp":(189,155,87)}.get(bot.floor.get(pos),bot.colours.get(pos,(210,210,210)))
 
     def imageGetGreen(self,image,w,x,y):
         return image[1]
@@ -55,14 +59,26 @@ class SimDevice(Device):
     def send(self,payload):
         if payload==b"G":
             left = max(0,math.ceil(self.bot.limit-self.bot.time))
-            self.bot.events.append(struct.pack("c f i i f",b"G",0.,left,left+60,self.bot.battery.level))
+            self.bot.events.append(struct.pack("c f i i f",b"G",0.,left,max(0,math.ceil(600-self.bot.wall)),self.bot.battery.level))
         if payload==b"E":
             self.bot.exited = True
 
 
 class Drive:
-    def __init__(self,world,limit):
+    def __init__(self,world,limit,seed=0,noise=0.,pause=0.):
         grid,self.floor,self.start,heading = geometry(world,simulation=True)
+        self.noise = noise
+        rng = random.Random(seed)
+        self.jitter = lambda: rng.uniform(-noise,noise)
+        self.wall,self.pause = 0.,pause
+        self.colours = {}
+        for tile in re.findall(r"DEF \w+ (?:worldTile|halfTile) {(.*?)}",world.read_text(),re.S):
+            rgb = re.search(r"tileColor +([.0-9 ]+)",tile)
+            if rgb:
+                xy = dict(re.findall(r"([xz])Pos (\d+)",tile))
+                self.colours[int(xy.get("x",0)),int(xy.get("z",0))] = tuple(
+                    round(240*float(v)) for v in rgb[1].split())
+        self.signature = hashlib.sha256()
         self.x,self.y = .06+.12*self.start[0],-.06-.12*self.start[1]
         self.angle = heading*math.pi/2
         self.limit,self.time = limit,0.
@@ -91,7 +107,12 @@ class Drive:
     def step(self,ms):
         dt = ms/1000
         self.time += dt
-        if self.time>=self.limit:
+        self.wall += dt
+        if self.time>=15 and self.pause:
+            self.wall += self.pause
+            self.pause = 0.
+        self.signature.update(struct.pack("<dd",self.speed["wheel1"],self.speed["wheel2"]))
+        if self.time>=self.limit or self.wall>=600:
             return -1
         left,right = self.speed["wheel2"]*.0205,self.speed["wheel1"]*.0205
         self.angle += (left-right)*dt/.052
@@ -132,10 +153,38 @@ class Drive:
         return 0
 
 
-def run(name,seconds,folder,unlimited):
+def synthetic(folder, seed, size=5):
+    """Build a reproducible unseen maze for the rasterizer, never the upload."""
+    rng = random.Random(seed)
+    directions = ((0,-1),(1,0),(0,1),(-1,0))
+    walls = {(x,y):[1]*4 for x in range(size) for y in range(size)}
+    stack = [(0,size-1)]
+    seen = set(stack)
+    while stack:
+        x,y = stack[-1]
+        choices = [(i,(x+dx,y+dy)) for i,(dx,dy) in enumerate(directions)
+                   if (x+dx,y+dy) in walls and (x+dx,y+dy) not in seen]
+        if not choices:
+            stack.pop()
+            continue
+        i,dest = rng.choice(choices)
+        walls[x,y][i] = walls[dest][(i+2)%4] = 0
+        stack.append(dest)
+        seen.add(dest)
+    rows = []
+    for (x,y),(n,e,s,w) in walls.items():
+        kind = "start TRUE" if (x,y)==(0,size-1) else "checkpoint TRUE" if (x,y)==(size-1,0) else ""
+        rows.append(f"DEF CELL worldTile {{ width {size} height {size} xPos {x} zPos {y} "
+                    f"floor TRUE topWall {n} rightWall {e} bottomWall {s} leftWall {w} {kind} }}")
+    path = folder/f"unseen_{seed}.geometry"
+    path.write_text("\n".join(rows))
+    return path
+
+
+def run(name,seconds,folder,unlimited,seed=0,noise=0.,pause=0.):
     start=time.perf_counter()
-    world=WORLDS/(name+".wbt")
-    drive=Drive(world,seconds)
+    world=synthetic(folder,seed) if name=="unseen" else WORLDS/(name+".wbt")
+    drive=Drive(world,seconds,seed,noise,pause)
     drive.use_battery = not unlimited
     # Isolate the Webots API replacement in this command-line process.
     api=types.ModuleType("controller")
@@ -154,7 +203,7 @@ def run(name,seconds,folder,unlimited):
         except Pinned as exc:
             print("stuck",exc)
     elapsed=time.perf_counter()-start
-    print(name,len(possible & drive.visited),"/",len(possible),"estimated tiles",
+    print(name,seed,drive.signature.hexdigest()[:16],len(possible & drive.visited),"/",len(possible),"estimated tiles",
           len(checks & possible & drive.visited),"/",len(checks & possible),"accessible checks",
           "battery","unlimited" if unlimited else round(drive.battery.level,1),
           "home",drive.tile(drive.x,drive.y)==drive.start,"exit",drive.exited,
@@ -164,12 +213,19 @@ def run(name,seconds,folder,unlimited):
 if __name__=="__main__":
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("maps",nargs="*",default=["world3"])
+    parser.add_argument("--noise",type=float,default=0.,help="Uniform IR perturbation in raw sensor units")
+    parser.add_argument("--seed",type=int,default=0)
+    parser.add_argument("--runs",type=int,default=1)
+    parser.add_argument("--pause",type=float,default=0.,help="Inject a host pause after 15 simulated seconds")
     parser.add_argument("--unlimited",action="store_true",help="Ignore battery for navigation testing")
     parser.add_argument("--seconds",type=float,default=480)
     parser.add_argument("--output",type=Path,default=Path("route_tests"))
     args=parser.parse_args()
     args.output.mkdir(parents=True,exist_ok=True)
     for name in args.maps:
-        if name not in {p.stem for p in WORLDS.glob("*.wbt")}:
+        if name!="unseen" and name not in {p.stem for p in WORLDS.glob("*.wbt")}:
             parser.error("Unknown world")
-        run(name,args.seconds,args.output,args.unlimited)
+        for seed in range(args.seed,args.seed+args.runs):
+            folder = args.output/str(seed) if args.runs>1 else args.output
+            folder.mkdir(exist_ok=True)
+            run(name,args.seconds,folder,args.unlimited,seed,args.noise,args.pause)
