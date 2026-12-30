@@ -65,6 +65,7 @@ class MazeController:
         self.detours = 0
         self.previous_tile = None
         self.irregular_walls = False
+        self.reverse_arrival = None
         self.last_upload = -1.
         self.reopened = set()
 
@@ -540,9 +541,13 @@ class MazeController:
                 continue
             # Far from a charging pad, spend less than one tile's
             # charge re-aiming at an unknown opening late in a survey.
+            # A very long clear ray beside a partition justifies the
+            # original manoeuvre budget, especially on the last branch.
             conserve = (economy and initial_energy<33 and not freeform
+                        and max(fl,fr)<.55
+                        and self.maze.terrain.get(self.pose.tile)!="swamp"
                         and math.dist(trail[0],origin)<.012)
-            if (conserve and not lane and distance_left>.075
+            if (conserve and not direct and not lane and distance_left>.075
                     and initial_energy-self.energy>1.15):
                 reason = "probe budget"
                 break
@@ -1017,6 +1022,7 @@ class MazeController:
         if math.dist(position,centre(tile)) > .015:
             raise RuntimeError("relocation outside a tile centre")
         self.pose.tile = tile
+        self.reverse_arrival = None
         self.previous_tile = None
         self.position = position
         self.wheels = hw.wheel_positions()
@@ -1045,6 +1051,11 @@ class MazeController:
                 or any(abs((a-x)*dy-(b-y)*dx)>.009 for a,b in track)):
             return False
         nxt = self.maze.neighbor(dest,direction)
+        # A single reverse step into a corner leaves the side sensors
+        # facing the wrong way. Start only with two surveyed steps.
+        if (self.reverse_arrival!=tile and
+                (self.maze.edge(dest,direction)!="open" or nxt not in self.maze.visited)):
+            return False
         next_dir = self.navigator.next_direction(dest,self.pose.heading)
         if (next_dir not in (self.pose.relative_direction("left"),self.pose.relative_direction("right"))
                 and (self.maze.edge(dest,direction)!="open" or nxt not in self.maze.visited
@@ -1058,6 +1069,7 @@ class MazeController:
             if remaining<.007:
                 hw.stop()
                 self.tick()
+                self.reverse_arrival = dest
                 print("[reverse corridor]",dest)
                 return True
             if (self.raw["back"]<.04 or self.floor.is_hole(self.rgb)
@@ -1105,6 +1117,7 @@ class MazeController:
                 self.previous_tile = tile
                 self.pose.tile = self.maze.neighbor(tile,direction)
                 continue
+            self.reverse_arrival = None
             # Extra centimetre-scale manoeuvres can change the next IR
             # readings at a narrow passage. Keep the first survey intact.
             # Once the battery supply is known, collect high-value rings

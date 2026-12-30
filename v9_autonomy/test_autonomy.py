@@ -43,6 +43,7 @@ class NavigationBudgetTests(unittest.TestCase):
         self.bot.navigator.blocked = set()
         self.bot.raw = dict(front_left=.012,front_right=.3,right_front=.25,
                             right_rear=.25,left_front=.06,left_rear=.06)
+        self.reverse = lambda: MazeController.reverse_corridor(self.bot,(0,5),"south")
         self.cross = lambda: MazeController.cross(self.bot,(0,1))
         self.observe = lambda: MazeController.observe(self.bot)
         self.choose = lambda: MazeController.choose(self.bot,(0,5))
@@ -156,6 +157,20 @@ class NavigationBudgetTests(unittest.TestCase):
     def test_sideways_slip_retraces_only(self):
         commands = self.stalled_crossing((.0342,.0095))
         self.assertNotIn((-2.,-2.),commands)
+
+    def test_reverse_does_not_start_at_one_tile_corner(self):
+        bot = self.bot
+        bot.energy = 32
+        bot.maze.freeform.add((0,5))
+        bot.maze.visited.update([(0,5),(0,4)])
+        bot.maze.set_terrain((0,4),"floor")
+        bot.raw["back"] = .36
+        bot.reverse_arrival = None
+        bot.position = (0.,.6)
+        bot.tracks = {frozenset(bot.maze.visited):[(0.,.6),(0.,.48)]}
+        bot.navigator.next_direction.return_value = "east"
+        self.assertFalse(self.reverse())
+        bot.hardware.set_wheels.assert_not_called()
 
     def test_short_return_takes_priority_at_low_charge(self):
         self.bot.energy = 6

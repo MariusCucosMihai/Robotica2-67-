@@ -68,7 +68,7 @@ finally:
 """
 
 
-def run(engine, directory, name, bundle, tcp_port=None, trace_calls=False):
+def run(engine, directory, name, bundle, tcp_port=None, trace_calls=False, pause=0.):
     directory.mkdir()
     game = directory/"game"
     shutil.copytree(GAME,game,ignore=shutil.ignore_patterns("__pycache__","logs","_avast_"))
@@ -106,13 +106,13 @@ def capture_frame(t,position,angle,cameras):
         code = code.replace("integrate(self.points,", r"capture_frame(hw.time(),self.position,self.angle,self.reader.cameras)\n        integrate(self.points,")
         code = code.replace('from sensors import DistanceSensors',r'from __main__ import capture_frame,frames\nfrom sensors import DistanceSensors')
         code = code.replace("self._submit_map()", r"frames.flush()\n        self._submit_map()")
-    if trace_calls:
+    if trace_calls or pause:
         shutil.copyfile(HERE/"device_replay.py", robot.parent/"device_replay.py")
-        code = code.replace("import types", """import types
+        code = code.replace("import types", f"""import types
 import controller, device_replay, atexit
 _real_robot = controller.Robot
 def traced_robot():
-    device = device_replay.record(_real_robot())
+    device = device_replay.record(_real_robot(),pause={pause!r})
     atexit.register(device.stream.file.close)
     return device
 controller.Robot = traced_robot""",1)
@@ -155,23 +155,50 @@ controller.Robot = traced_robot""",1)
             subprocess.run(args,cwd=directory,stdout=log,stderr=subprocess.STDOUT,
                            check=True,**options)
     print(name, "wall seconds",round(time.perf_counter()-started,2),flush=True)
+    lines = (directory/"match.log").read_text().splitlines()
+    if not lines or not lines[-1].startswith("FINISH ") or not any(
+            row.startswith("SCORE ") for row in lines):
+        print(f"{name} incomplete supervisor run. Inspect {directory/'match.log'}",flush=True)
+        return False
     audit(directory, world)
+    return True
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--pause", type=float, default=0.,
+                        help="Test only: pause client once after 625 steps and save device trace")
     parser.add_argument("--trace", action="store_true", help="Save exact Webots device calls for offline replay")
     parser.add_argument("--tcp-port", type=int, help="Rehearse Webots external controller over loopback TCP")
     parser.add_argument("--output",type=Path)
     parser.add_argument("--engine",type=Path,default=Path(os.environ.get(
         "WEBOTS_HOME","C:/Program Files/Webots"))/"msys64/mingw64/bin/webots.exe")
+    parser.add_argument("--all", action="store_true",help="Run all public practice worlds sequentially")
     parser.add_argument("maps",nargs="*")
     args = parser.parse_args()
+    if not 0<=args.pause<=120:
+        parser.error("Pause must be between 0 and 120 seconds")
     output = args.output or Path(tempfile.mkdtemp(prefix="v9_matches_"))
     output.mkdir(parents=True,exist_ok=True)
     print("Match logs", output, flush=True)
     bundle = (HERE/"robot0Controller.py").read_text()
-    for name in args.maps or WORLDS:
+    if args.all and args.maps:
+        parser.error("Choose --all or explicit worlds")
+    selected = WORLDS + EXTRA_WORLDS if args.all else args.maps or WORLDS
+    if len(set(selected))!=len(selected):
+        parser.error("Use a new output folder for each repeat")
+    for name in selected:
         if name not in WORLDS + EXTRA_WORLDS:
             parser.error("Unknown world")
-        run(args.engine, output.resolve()/("v9_match_"+name), name, bundle, args.tcp_port,args.trace)
+        if (output/("v9_match_"+name)).exists():
+            parser.error(f"Existing output for {name}. Choose a new folder.")
+    incomplete = []
+    for name in selected:
+        if (output/"stop").exists():
+            print("Stopping before",name,flush=True)
+            break
+        if not run(args.engine, output.resolve()/("v9_match_"+name), name, bundle,
+                   args.tcp_port,args.trace,args.pause):
+            incomplete.append(name)
+    if incomplete:
+        raise SystemExit("Incomplete supervisor matches: "+", ".join(incomplete))

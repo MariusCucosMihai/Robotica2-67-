@@ -1,5 +1,6 @@
 """Compare complete, isolated supervisor runs against a previous set."""
 import argparse
+import ast
 import csv
 from pathlib import Path
 import sys
@@ -40,6 +41,23 @@ def regressions(before, after):
             yield key
 
 
+def baseline_csv(path):
+    """Use the last recorded run per world, including documented retests."""
+    results = {}
+    with path.open(newline="") as stream:
+        for row in csv.DictReader(stream):
+            name = row.pop("world")
+            if row.pop("run")=="before":
+                continue
+            for key in ("lost_tiles","new_tiles","regressions"):
+                row.pop(key)
+            for key, value in row.items():
+                if key!="accuracy":
+                    row[key] = ast.literal_eval(value)
+            results[name] = row
+    return results
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--baseline", nargs="+", required=True, type=Path)
@@ -47,17 +65,18 @@ def main():
     parser.add_argument("--repeat", action="append", type=Path, default=[],
                         help="Include an additional set of matches, preserving the original results")
     args = parser.parse_args()
-    base = collect(args.baseline)
+    base = (baseline_csv(args.baseline[0]) if len(args.baseline)==1 and args.baseline[0].is_file()
+            else collect(args.baseline))
     current = collect(args.current, True)
     batches = [("after", current)]
     batches.extend((folder.name, collect([folder], True)) for folder in args.repeat)
     failed = False
     writer = csv.writer(sys.stdout, lineterminator="\n")
-    fields = [key for key in next(iter(current.values())) if key != "missed"]
+    fields = list(next(iter(current.values())))
     writer.writerow(["world","run",*fields,"lost_tiles","new_tiles","regressions"])
     for name in WORLDS + EXTRA_WORLDS:
-        old = set(base[name]["missed"])
-        writer.writerow([name,"before",*(base[name][k] for k in fields),"","",""])
+        old = set(base[name]["missed"]) if "missed" in base[name] else None
+        writer.writerow([name,"before",*(base[name].get(k,"") for k in fields),"","",""])
         for label, results in batches:
             if name not in results and results is not current:
                 continue
@@ -66,7 +85,8 @@ def main():
             failed |= bool(changes)
             new = set(result["missed"])
             writer.writerow([name,label,*(result[k] for k in fields),
-                             sorted(new-old),sorted(old-new)," ".join(changes)])
+                             sorted(new-old) if old is not None else "",
+                             sorted(old-new) if old is not None else ""," ".join(changes)])
     return int(failed)
 
 

@@ -27,6 +27,10 @@ class Device:
             trace = self.stream
             if method == "step":
                 trace.step += 1
+                if trace.step==625 and getattr(trace,"pause",0):
+                    # Delay just this test client. The supervisor clock and
+                    # the controller packets remain completely unmodified.
+                    time.sleep(trace.pause)
             if method.startswith("imageGet"):
                 params = list(args[1:])
             else:
@@ -55,8 +59,8 @@ class Device:
         return call
 
 
-def record(robot, path="calls.gz"):
-    stream = types.SimpleNamespace(step=0,file=gzip.open(path,"wt",compresslevel=1))
+def record(robot, path="calls.gz", pause=0.):
+    stream = types.SimpleNamespace(step=0,pause=pause,file=gzip.open(path,"wt",compresslevel=1))
     return Device(stream,"robot",robot)
 
 
