@@ -22,7 +22,7 @@ International weighting in section 6.1 assigns 60% to normalized field scores af
 
 ## Remaining engineering risks
 
-- [ ] Preserve enough battery on maps without cyan pads. Verify several unknown layouts with holes, swamps and long corridors.
+- [ ] Finish exploration on maps without cyan pads. Stalled probes are now limited and known crossings can finish off-centre on low battery. Large courses still exceed the available charge. Verify several unknown layouts with holes, swamps and long corridors.
 - [ ] Increase real-face coverage and the number of confirmed offset signs reached safely. Exclude 3D fakes and invalid ring sums from both reports and map.
-- [ ] Improve the optional map bonus. Handle curved vertices, classify obstacles as x, order shared-wall symbols deterministically by map position and represent Area 4 and its border with asterisks (pp. 27-28). The current tile planner lacks a dedicated strategy for arbitrary walls and diagonal travel in Area 4 (pp. 15-16).
+- [ ] Improve the optional map bonus. Handle curved vertices, classify obstacles as x, order shared-wall symbols deterministically by map position and represent Area 4 and its border with asterisks (pp. 27-28). The robot now masks observed Area 4 tiles and borders, except where conflicting passages leave the area uncertain. The local planner can widen diagonal detours after a stall. Long diagonal corridors crossing several tiles still need testing (pp. 15-16).
 - [ ] Review the evidence after each run. A position on the front side within 60 mm establishes physical proximity only. It cannot establish visibility, a stable reporting stop or reliable access in another run.

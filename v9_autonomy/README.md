@@ -16,6 +16,32 @@ The build also installs the bundle in ../Erebus-27.0.0/game/controllers/robot0Co
 
 The offline audit rasterizes walls, half walls, curved quadrants, rotated obstacles and holes at 1 mm and finds the connected region available to a 37 mm radius robot. A tile counts if that region enters at least 5 mm into it. Supervisor positions sampled every 0.2 s use the same margin. This estimates geometric access, including edge visits, and cannot guarantee wheel clearance, turning space or access to the tile centre. A black hole or a disconnected region is excluded. Map correctness is the supervisor's separate evaluation, which also covers features and wall details.
 
+## Area 4 and battery tests
+
+Controller 8015dd5 ran on the 13 bundled public worlds in Webots with the Erebus 27 supervisor. The hidden .Tests world is a diagnostic fixture. These are practice layouts. Baselines use earlier runs of the preceding controller and the same revised geometry audit. World4's custom mesh is included, changing the access estimate from 99 to 96. See [the comparison](energy_results.csv) for the actual tile differences, simulated seconds, checkpoints, rings and faces. Run `python compare_runs.py --baseline <old folders> --current <new folders>` to verify all 13 uploads and flag lower totals. The check returns a failure for the first D2R2 run below.
+
+| World | Tiles before -> after / estimated | Checkpoints | Points before -> after | Battery left | Correct map | Home |
+| --- | --- | --- | --- | --- | --- | --- |
+| 2027_d1r1 | 26 -> 26 / 26 | 2/2 | 650.05 -> 650.05 | 98.80% | 95.74% | Yes |
+| 2027_d1r2 | 25 -> 25 / 25 | 2/2 | 747.71 -> 747.71 | 74.97% | 78.51% | Yes |
+| 2027_d2r1 | 29 -> 29 / 29 | 2/2 | 273.64 -> 273.64 | 98.41% | 73.12% | Yes |
+| 2027_d2r2 | 22 -> 20 / 22 | 1/1 | 434.63 -> 469.90 | 69.58% | 49.12% | Yes |
+| NewPassages | 44 -> 45 / 63 | 0/0 | 0.00 -> 0.00 | 3.70% | 39.96% | No |
+| mapping_example_1 | 14 -> 14 / 14 | 2/2 | 507.52 -> 507.52 | 49.09% | 95.5% | Yes |
+| mapping_example_1_cyan_tiles | 14 -> 14 / 14 | 2/2 | 508.38 -> 508.38 | 70.23% | 95.8% | Yes |
+| mapping_example_2 | 16 -> 16 / 20 | 1/1 | 87.37 -> 87.37 | 6.60% | 62.29% | No |
+| mapping_example_3 | 22 -> 22 / 22 | 2/2 | 232.56 -> 232.56 | 29.21% | 48.39% | Yes |
+| world1 | 44 -> 45 / 63 | 1/1 | 64.98 -> 65.28 | 2.91% | 72.1% | No |
+| world2 | 35 -> 35 / 51 | 1/3 | 158.64 -> 212.17 | 3.68% | 70.42% | No |
+| world3 | 45 -> 46 / 76 | 2/4 | 183.66 -> 187.39 | 4.22% | 74.8% | No |
+| world4 | 45 -> 47 / 96 | 2/4 | 48.82 -> 64.82 | 3.16% | 51.72% | No |
+
+The table keeps the first run on each world. Both the old and new uploads repeated D2R2 at 22/22, 434.63 points and 51.75% map correctness with 83.44% charge left. The first new run missed (0,4) and (1,4) in world coordinates but scored a higher-value ring. All runs on D2R2 credited four rings and three faces and returned home. The narrow crossing remains sensitive to small changes in approach.
+
+The first 13 matches totalled 4006.79 points against 3897.96 previously. All submitted a map and received Successful Exit. Seven returned home. NewPassages still needed a supervisor relocation after a stalled turn. No new relocations or recorded misidentifications occurred. World4 exchanged an edge visit at (5,4) for three new tiles. It still credited no signs. World3 has curves and partitions but no custom Area 4. Neither large world has a charging pad. World3 used less charge, while world4 spent more of its reserve exploring. Both remain incomplete.
+
+The controller follows observed green, orange and red passage crossings and marks Area 4 with its border according to Regole.pdf pp. 27-28. If another passage contradicts this interpretation, it retains measured geometry for that connected section. Strongly asymmetric beams in Area 4 enable side routes and wider diagonal detours when progress stalls. The robot still selects tile-based goals. On long routes without a known supply it can accept a stable landing inside a known tile at low charge, limit costly stalled probes and spend more of the remaining charge far from home.
+
 ## Navigation
 
 The initial heading defines north. GPS and wheel motion are combined every 32 ms. The controller explores the nearest frontier over known crossings. Close asymmetric beams trigger local path planning and a second attempt beside a partition when side clearance permits. A blocked crossing alone does not draw an entire wall. A clear head-on measurement can reopen a previously inferred wall. Verified crossings store a track for recovery. A supervisor relocation resets the GPS and encoder estimates and retains map observations.
@@ -58,7 +84,7 @@ Run `python fast_routes.py world3 world4 mapping_example_3` for a CPU-only check
 
 Camera replay took 18.5 seconds for 36,460 frames across the four competition recordings, compared with about 742 seconds for capture. This speeds up detector iteration only.
 
-## Latest half-wall and sign tests
+## Previous half-wall and sign tests
 
 See [competition readiness](READINESS.md) and [v9 components](v9_components.csv). D1R1 through D2R2 are practice benchmarks from the local game/worlds directory. Section 5.3 of Regole.pdf states that the actual competition worlds are revealed just before play. The tests below used the local R2023b installation and isolated Erebus 27 supervisor, without a remote controller connection.
 

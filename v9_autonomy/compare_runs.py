@@ -23,7 +23,7 @@ def collect(roots, check_bundle=False):
                 if code.replace(logging, "") != (HERE/"robot0Controller.py").read_text():
                     raise ValueError(f"Different controller on {name}")
             result = measure(folder, folder/"game/worlds"/(name+".wbt"))
-            del result["extra"], result["missed"]
+            del result["extra"]
             results[name] = result
     return results
 
@@ -49,12 +49,16 @@ def main():
     current = collect(args.current, True)
     failed = False
     writer = csv.writer(sys.stdout, lineterminator="\n")
-    writer.writerow(["world","run",*next(iter(current.values())), "regressions"])
+    fields = [key for key in next(iter(current.values())) if key != "missed"]
+    writer.writerow(["world","run",*fields,"lost_tiles","new_tiles","regressions"])
     for name in WORLDS + EXTRA_WORLDS:
         changes = list(regressions(base[name], current[name]))
         failed |= bool(changes)
-        writer.writerow([name,"before",*base[name].values(),""])
-        writer.writerow([name,"after",*current[name].values()," ".join(changes)])
+        old = set(base[name]["missed"])
+        new = set(current[name]["missed"])
+        writer.writerow([name,"before",*(base[name][k] for k in fields),"","",""])
+        writer.writerow([name,"after",*(current[name][k] for k in fields),
+                         sorted(new-old),sorted(old-new)," ".join(changes)])
     return int(failed)
 
 
