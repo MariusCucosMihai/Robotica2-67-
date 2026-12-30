@@ -304,9 +304,27 @@ class MazeTests(unittest.TestCase):
         clock = MatchClock()
         self.assertEqual(clock.remaining(0,480,600),480)
         self.assertEqual(clock.remaining(16,464,592),464)
-        self.assertEqual(clock.remaining(18,462,584),146)
-        self.assertLess(clock.remaining(34,446,576),300)
+        self.assertEqual(clock.remaining(18,462,584),462)
+        self.assertEqual(clock.remaining(20,460,576),144)
+        self.assertLess(clock.remaining(36,444,568),300)
         self.assertEqual(clock.remaining(35,0,575),0)
+
+    def test_freeze_is_not_an_exit_command(self):
+        clock = MatchClock()
+        clock.remaining(0,480,600)
+        self.assertGreater(clock.remaining(.5,479,520),12)
+        self.assertGreater(clock.remaining(1,479,440),12)
+        self.assertGreater(clock.remaining(21,459,430),12)
+        self.assertGreater(clock.remaining(41,439,420),300)
+        self.assertLessEqual(clock.remaining(42,438,6),6)
+        self.assertEqual(clock.remaining(43,437,0),0)
+
+    def test_sustained_slowdown_respects_both_deadlines(self):
+        clock = MatchClock()
+        for i in range(60):
+            t = clock.remaining(i*2,480-2*i,600-10*i)
+            self.assertLessEqual(t,min(480-2*i,600-10*i))
+        self.assertAlmostEqual(t,2.)
 
     def test_dead_end_and_disconnection(self):
         maze = MazeMap()

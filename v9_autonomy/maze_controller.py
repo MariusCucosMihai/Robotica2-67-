@@ -11,7 +11,7 @@ from localization import TilePose, DIRECTIONS, VECTORS
 from rings import RingReader
 from mapping import MazeMap
 from navigation import FrontierNavigator, MatchClock
-from planner import bypass, integrate, clear, route
+from planner import diagonal_escape, bypass, integrate, clear, route
 from robot import RobotHardware, angle_difference
 from sensors import DistanceSensors
 
@@ -83,7 +83,10 @@ class MazeController:
             if packet[:1] == b"G" and len(packet) == struct.calcsize("c f i i f"):
                 _, _, sim, real, self.energy = struct.unpack("c f i i f", packet)
                 self.seconds = self.clock.remaining(hw.time(),sim,real)
-        if self.seconds <= 5 or self.energy <= 2:
+        # Retain a smaller emergency reserve only on an unobstructed
+        # last straight with ample time to upload and request exit.
+        guard = 1.65 if getattr(self,"final_straight",False) and self.seconds>60 else 2.
+        if self.seconds <= 5 or self.energy <= guard:
             raise EndMatch
         gps, yaw, wheels = hw.position(), hw.yaw(), hw.wheel_positions()
         if (gps is None or yaw is None or wheels is None or
@@ -535,7 +538,17 @@ class MazeController:
                     reason = "hole"
                     break
                 continue
-            if economy and stalled and initial_energy-self.energy>1.4 and distance_left>.055:
+            # Far from a charging pad, spend less than one tile's
+            # charge re-aiming at an unknown opening late in a survey.
+            conserve = (economy and initial_energy<33 and not freeform
+                        and math.dist(trail[0],origin)<.012)
+            if (conserve and not lane and distance_left>.075
+                    and initial_energy-self.energy>1.15):
+                reason = "probe budget"
+                break
+            if (economy and distance_left>.055
+                    and hw.time()-last_gain>(1.35 if conserve else 2.2)
+                    and initial_energy-self.energy>(.95 if conserve else 1.4)):
                 reason = "energy limit"
                 break
             # A second confirming view can arrive just after leaving a
@@ -708,6 +721,9 @@ class MazeController:
                 hw.stop()
                 path = route(self.position, goal, origin, obstacles,
                              freeform=freeform and hw.time()-last_gain>1.1)
+                if not path and freeform and rescanned and remaining>.06:
+                    holes = [centre(t) for t,kind in self.maze.terrain.items() if kind=="hole"]
+                    path = diagonal_escape(self.position,goal,obstacles,holes)
                 if not path:
                     if (math.dist(self.position, goal) <= .043 or
                             max(abs(a-b) for a,b in zip(self.position,goal)) <= .051):
@@ -855,10 +871,11 @@ class MazeController:
         reserve = 7
         if not routes and home and len(home)>3 and self.seconds>20:
             reserve = 4.5
-            if (self.energy >= 4 and min(self.raw["front_left"],self.raw["front_right"])>.35
+            if (self.energy >= 2.95 and min(self.raw["front_left"],self.raw["front_right"])>.35
                     and nav.next_direction(tile,self.pose.heading)==self.pose.heading
                     and self.maze.neighbor(tile,self.pose.heading) not in self.maze.visited):
-                reserve = 4
+                reserve = 2.95 if self.seconds>60 else 4.
+        self.final_straight = reserve<4 and self.energy<4
         if self.energy < reserve or (self.reported and home and len(home)<=2 and self.energy<11):
             self.finishing = True
         if self.finishing:
@@ -1009,6 +1026,61 @@ class MazeController:
         self.charging = None
         print("[relocated]",tile,flush=True)
 
+    def reverse_corridor(self, tile, direction):
+        """Back out through a surveyed straight dead end without a U-turn."""
+        if (not self.maze.freeform or self.energy>55 or self.energy<12 or self.finishing
+                or "contact" in self.maze.terrain.values()
+                or direction != self.pose.relative_direction("back")
+                or math.dist(self.position,centre(tile))>.009
+                or self.raw["back"]<.26):
+            return False
+        # Do not back into a new tile or across an offset path.
+        dest = self.maze.neighbor(tile,direction)
+        edge = frozenset((tile,dest))
+        track = self.tracks.get(edge,())
+        dx,dy = VECTORS[direction]
+        x,y = centre(tile)
+        if (not track or dest not in self.maze.visited
+                or self.maze.terrain.get(dest) not in ("floor","checkpoint")
+                or any(abs((a-x)*dy-(b-y)*dx)>.009 for a,b in track)):
+            return False
+        nxt = self.maze.neighbor(dest,direction)
+        next_dir = self.navigator.next_direction(dest,self.pose.heading)
+        if (next_dir not in (self.pose.relative_direction("left"),self.pose.relative_direction("right"))
+                and (self.maze.edge(dest,direction)!="open" or nxt not in self.maze.visited
+                     or next_dir!=direction)):
+            return False
+        hw = self.hardware
+        start = self.position
+        until = hw.time()+3
+        while hw.time()<until:
+            remaining = math.dist(self.position,centre(dest))
+            if remaining<.007:
+                hw.stop()
+                self.tick()
+                print("[reverse corridor]",dest)
+                return True
+            if (self.raw["back"]<.04 or self.floor.is_hole(self.rgb)
+                    or abs((self.position[0]-x)*dy-(self.position[1]-y)*dx)>.012):
+                break
+            speed = min(5.,remaining*135)
+            error = angle_difference(self.pose.heading_index*math.pi/2,self.angle)
+            hw.set_wheels(-speed+4*error,-speed-4*error)
+            self.tick()
+        hw.stop()
+        # Restore the original tile before resuming forward planning.
+        self.turn(self.pose.heading_index*math.pi/2)
+        until = hw.time()+3
+        while math.dist(self.position,start)>.009:
+            if (hw.time()>=until or min(self.raw["front_left"],self.raw["front_right"])<.015
+                    or self.floor.is_hole(self.rgb)):
+                hw.stop()
+                raise Pinned("cannot restore corridor position")
+            hw.set_wheels(2.5,2.5)
+            self.tick()
+        hw.stop()
+        return False
+
     def navigate(self):
         hw = self.hardware
         while True:
@@ -1029,6 +1101,10 @@ class MazeController:
                     self.finish()
                     return
                 direction = home[0]
+            if self.reverse_corridor(tile,direction):
+                self.previous_tile = tile
+                self.pose.tile = self.maze.neighbor(tile,direction)
+                continue
             # Extra centimetre-scale manoeuvres can change the next IR
             # readings at a narrow passage. Keep the first survey intact.
             # Once the battery supply is known, collect high-value rings

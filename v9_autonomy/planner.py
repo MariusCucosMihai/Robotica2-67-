@@ -109,3 +109,31 @@ def bypass(origin, goal, raw):
     # diagonals clear the end before bending back toward the centre line.
     return [(origin[0]+u*dx+sign*.445*dy,origin[1]+u*dy-sign*.445*dx)
             for u in (.105,.895)] + [goal]
+
+
+def diagonal_escape(start, goal, points, forbidden):
+    """Short Area 4 visibility search around arbitrary IR returns.
+
+    Sample headings relative to the blocked line, independent of tile axes.
+    Require clearance on both legs to an interior landing before moving.
+    """
+    bearing = math.atan2(goal[1]-start[1],goal[0]-start[0])
+    best, result = math.inf, []
+    for side in (-1,1):
+        for degrees in (25,40,55,70,85):
+            angle = bearing+side*math.radians(degrees)
+            for d in (.045,.075,.105):
+                mid = start[0]+d*math.cos(angle),start[1]+d*math.sin(angle)
+                if d>=best or not clear(start,mid,points):
+                    continue
+                for shift in (0.,.024,.04):
+                    end = (goal[0]-side*shift*math.sin(bearing),
+                           goal[1]+side*shift*math.cos(bearing))
+                    cost = d+math.dist(mid,end)+1.4*shift
+                    if cost>=best or not clear(mid,end,points):
+                        continue
+                    if any(min(math.dist(hit,v) for v in (start,mid,end))<.105
+                           for hit in forbidden):
+                        continue
+                    best,result = cost,[mid,end]
+    return result

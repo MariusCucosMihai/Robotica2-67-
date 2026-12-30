@@ -70,6 +70,7 @@ class MatchClock:
     def __init__(self):
         self.anchor = None
         self.rate = 1.
+        self.windows = deque(maxlen=3)
 
     def remaining(self, now, sim, real):
         if self.anchor is None:
@@ -78,8 +79,17 @@ class MatchClock:
         elapsed = budget-real
         if elapsed >= 8:
             measured = min(1., (now-start)/elapsed)
-            # Respond immediately to a slowdown. Require sustained faster
-            # execution before extending the outward journey again.
-            self.rate = min(measured, .65*self.rate+.35*measured)
+            self.windows.append(measured)
+            # Ignore a single freeze while there is still ample wall time.
+            # Two slow intervals change the forecast. Close to the real
+            # deadline always use the slower of recent and sustained speed.
+            sustained = sorted(self.windows)[len(self.windows)//2]
+            self.rate = sustained if real>60 else min(measured,sustained)
             self.anchor = now,real
-        return min(sim, real*self.rate)
+        estimate = real*self.rate
+        # A long host pause may advance just one sensor frame. Keep
+        # sampling for recovery while at least two minutes remain. Never
+        # extend either actual deadline, even during startup.
+        if real>120:
+            estimate = max(estimate, 18.)
+        return max(0.,min(sim,real,estimate))

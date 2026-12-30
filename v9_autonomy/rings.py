@@ -107,6 +107,7 @@ class RingReader:
         self.active = set()
         self.votes = {}
         self.face_votes = {}
+        self.oblique_faces = {}
         self.yellow_views = {}
         self.projected = {}
         self.turn_hits = set()
@@ -195,7 +196,15 @@ class RingReader:
             normal = round((px*nx+py*ny+.0056)/.06)*.06-.0056
             tangent = round((px*ny-py*nx)/.03)*.03
             sign = (normal*nx+tangent*ny,normal*ny-tangent*nx)
-            if math.dist((px,py),sign)>.012:
+            residual = math.dist((px,py),sign)
+            if residual>.012:
+                # A clipped, oblique printed face may land between cells.
+                # Require a second perspective and one normal inlier. Never
+                # use an ambiguous tangent or bypass the 3D decoy filter.
+                if (result is None and residual<.016 and abs(px*ny-py*nx-tangent)<.008
+                        and abs(tangent/.03-round(tangent/.12)*4)>.5):
+                    cell = (round(sign[0]/.03),round(sign[1]/.03),key[1])
+                    self.oblique_faces.setdefault((cell,label),set()).add(round(angle*10))
                 continue
             if abs(normal-(tile[0]*nx+tile[1]*ny)*.12-.0544)<.001 and abs(
                     tangent-(tile[0]*ny-tile[1]*nx)*.12)<.001:
@@ -212,7 +221,9 @@ class RingReader:
                 votes[label] += 1
                 if turning and len(key)==2 and sum(votes.values())==1:
                     self.hold = True
-                if len(votes)==1 and votes[label]>=2:
+                extra = self.oblique_faces.get((key,label),())
+                supported = len(extra)>=2 and max(extra)-min(extra)>=2
+                if len(votes)==1 and (votes[label]>=2 or supported):
                     code = label
             if turning:
                 self.turn_hits.add(key)
@@ -343,5 +354,17 @@ class RingReader:
             if c != "?":
                 count[c] += 1
         if any(len(c)!=1 or sum(c.values())<2 for c in counts):
-            return None
+            other = self.projected.get(key)
+            if not other or len(key)!=3:
+                return None
+            # The fitted arcs and projected samples both run outside-in.
+            # Fill only missing bands with three uncontested projected
+            # views and require agreement on two overlapping bands.
+            if sum(bool(a and b) for a,b in zip(counts,other))<2:
+                return None
+            if any(len(set(a)|set(b))!=1 or
+                   (sum(a.values())<2 and sum(b.values())<3)
+                   for a,b in zip(counts,other)):
+                return None
+            counts = [a+b for a,b in zip(counts,other)]
         return decode("".join(next(iter(c)) for c in counts))

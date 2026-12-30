@@ -24,6 +24,8 @@ class MazeMap:
         self.wall_tokens = defaultdict(set)
         self.offset_tokens = {}
         self.wall_hits = defaultdict(set)
+        self.surface = defaultdict(set)
+        self.clear_centres = set()
         self.freeform = set()
         self.gateway_from = {}
         self.region_known = {(0,0)}
@@ -54,6 +56,9 @@ class MazeMap:
 
     def trace_walls(self, position, angle, readings):
         """Collect half-wall evidence separately from navigation decisions."""
+        tx,ty = (round(value/.12) for value in position)
+        if math.hypot(position[0]-.12*tx,position[1]-.12*ty)<.017:
+            self.clear_centres.add((tx,ty))
         quarter = round(angle/(math.pi/2))
         if abs(angle-quarter*math.pi/2) > .10:
             return
@@ -66,6 +71,10 @@ class MazeMap:
             d = .037 + raw/IR_GAIN
             x = position[0]+sn*d+cs*offset
             y = position[1]+cs*d-sn*offset
+            # Quantize independent points to 2 mm. Keep mapping evidence
+            # separate from the live collision buffer and the tile graph.
+            if .016<raw<.24:
+                self.surface[round(x/.12),round(y/.12)].add((round(x*500),round(y*500)))
             vertical = (quarter+turn)%2
             normal,along = (x,y) if vertical else (y,x)
             line = round(normal/.06)
@@ -207,6 +216,49 @@ class MazeMap:
             })
         return {"tiles": result, "current": list(current_tile) if current_tile else None}
 
+    def features(self):
+        """Infer quarter arcs and box corners from compact IR point clouds."""
+        curves, boxes = set(),set()
+        for tile, points in self.surface.items():
+            if len(points)<12 or tile in self.freeform:
+                continue
+            tx,ty = tile
+            local = [(2*x-120*tx,2*y-120*ty) for x,y in points]
+            # Require both planar faces of a box, well away from every
+            # grid wall. Single partial walls cannot establish a box.
+            planes = [defaultdict(set),defaultdict(set)]
+            for x,y in local:
+                for axis,(n,t) in enumerate(((x,y),(y,x))):
+                    if 15<=abs(n)<=44 and abs(t)<48:
+                        planes[axis][round(n/4)*4].add(t)
+            lines = [[(n,span) for n,span in plane.items()
+                      if len(span)>=9 and max(span)-min(span)>=24]
+                     for plane in planes]
+            for x,ys in lines[0]:
+                for y,xs in lines[1]:
+                    if (min(abs(x-min(xs)),abs(x-max(xs)))<=5
+                            and min(abs(y-min(ys)),abs(y-max(ys)))<=5):
+                        boxes.add(tile)
+            # A 60 mm arc has two surfaces at 55 and 65 mm. Require
+            # support across the arc, including its non-grid middle.
+            for sx in (-1,1):
+                for sy in (-1,1):
+                    quadrant = [(sx*x,sy*y) for x,y in local if sx*x>0 and sy*y>0]
+                    if len(quadrant)<12:
+                        continue
+                    for a,b in ((0,0),(0,60),(60,0),(60,60)):
+                        for radius in (55,65):
+                            hits = [(abs(x-a),abs(y-b)) for x,y in quadrant
+                                    if abs(math.hypot(x-a,y-b)-radius)<=2.5]
+                            if len(hits)<12:
+                                continue
+                            bins = {int(math.degrees(math.atan2(y,x))//10) for x,y in hits}
+                            if len(bins)>=6 and {3,4,5}<=bins:
+                                # Quarter-grid indices relative to start.
+                                cx,cy = tx*4+sx*(a//30),ty*4+sy*(b//30)
+                                curves.add((cx,cy,sx if not a else -sx,sy if not b else -sy))
+        return curves, boxes
+
     def confirmed_freeform(self):
         """Keep measured walls where a second passage contradicts Area 4."""
         confirmed = self.freeform.copy()
@@ -286,6 +338,20 @@ class MazeMap:
                 rr,cc = max_y*4+2-y,x-min_x*4+2
                 if 0<=rr<rows and 0<=cc<cols and matrix[rr][cc]=="0":
                     matrix[rr][cc] = "1"
+        curves,boxes = self.features()
+        for x,y in boxes & mapped_tiles:
+            # A visit at the centre contradicts an inferred central box.
+            # Offset-only sightings on unclassified flooring are ambiguous.
+            if (x,y) not in self.clear_centres and self.terrain.get((x,y))=="floor":
+                for u in (1,3):
+                    for v in (1,3):
+                        matrix[4*(max_y-y)+u][4*(x-min_x)+v] = "x"
+        for x,y,sx,sy in curves:
+            # The two legs meet at a zero-valued curved vertex.
+            for i,j in ((2,0),(2,1),(2,2),(1,2),(0,2)):
+                rr,cc = max_y*4+2-y-j*sy,x+i*sx-min_x*4+2
+                if 0<=rr<rows and 0<=cc<cols and matrix[rr][cc] in ("0","1"):
+                    matrix[rr][cc] = "0" if i==j else "1"
         for (x,y,direction),token in self.offset_tokens.items():
             rr,cc = max_y*4+2-y,x-min_x*4+2
             if 0<=rr<rows and 0<=cc<cols:
