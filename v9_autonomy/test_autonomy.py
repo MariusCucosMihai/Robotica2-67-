@@ -9,6 +9,25 @@ from navigation import FrontierNavigator, MatchClock
 from planner import BEAMS, bypass, clear, integrate, route
 
 
+class ReportingTests(unittest.TestCase):
+    def test_no_extra_approach_after_battery_replacement(self):
+        import sys
+        from unittest.mock import Mock, patch
+        with patch.dict(sys.modules, {"controller": Mock()}):
+            from maze_controller import MazeController
+        bot = Mock(finishing=False, charging=None, maze=MazeMap(),
+                   position=(0.,0.), energy=100, seconds=180,
+                   reported=set(), probed=set())
+        bot.floor.is_hole.return_value = False
+        key = (2,1,"east")
+        bot.reader.signs = {key:((.0544,.030),"H")}
+        bot.maze.set_terrain((0,0),"contact")
+        MazeController.nearby_reports(bot,(0,0))
+        bot.turn.assert_not_called()
+        bot.transmit.assert_not_called()
+        self.assertFalse(bot.probed)
+
+
 class GeometryTests(unittest.TestCase):
     def test_swept_chassis(self):
         self.assertFalse(clear((0,0), (.12,0), [(.06,.035)]))

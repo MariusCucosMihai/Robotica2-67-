@@ -145,7 +145,7 @@ class MazeController:
 
     def nearby_reports(self, tile):
         """Use a settled stop for quarter-wall signs, then restore the pose."""
-        if (self.finishing or self.charging or
+        if (self.finishing or self.charging or self.maze.terrain.get(tile)=="contact" or
                 math.dist(self.position,centre(tile))>.016 or self.floor.is_hole(self.rgb)):
             return
         for key,(sign,code) in list(self.reader.signs.items()):
