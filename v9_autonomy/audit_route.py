@@ -13,6 +13,41 @@ import cv2
 import numpy as np
 
 
+def area4_mesh(grid, world, text):
+    """Project the bundled Area4_2 collision polygons and Wall boxes."""
+    for match in re.finditer(r"Area4_2\s*\{([^}]+)\}",text):
+        fields=dict(re.findall(r"(\w+) (\S+)",match[1]))
+        direction=int(fields.get("DIR",0))
+        origin=np.array([60+120*int(fields.get("X",0)),
+                         60+120*int(fields.get("Y",0))-(5 if direction==0 else 0)])
+        yaw=-direction*1.57
+        rot=np.array([[math.cos(yaw),math.sin(yaw)],[-math.sin(yaw),math.cos(yaw)]])
+        proto=(world.parent.parent/"protos/Area4_2.proto").read_text()
+        # The nested group is translated from the centre of its first tile.
+        shift=np.fromstring(re.search(r"Solid \{\s+translation ([^\n]+)\s+children",proto)[1],sep=" ")
+        for entry in re.finditer(r"(Solid|Wall) \{\s+translation ([-.0-9e+ ]+)\n\s*(?:rotation ([^\n]+))?\s*(.*?)(?=name \"wall)",proto,re.S):
+            kind,pos,axis,body=entry.groups()
+            move=np.fromstring(pos,sep=" ")+shift
+            rotation=np.eye(3)
+            if axis:
+                vec=np.fromstring(axis,sep=" ")
+                rotation=cv2.Rodrigues(vec[:3]*vec[3]/np.linalg.norm(vec[:3]))[0]
+            if kind=="Wall":
+                w,_,d=np.fromstring(re.search(r"size ([^\n]+)",body)[1],sep=" ")/2
+                points=np.array([[-w,0,-d],[w,0,-d],[w,0,d],[-w,0,d]])
+                faces=[range(4)]
+            else:
+                coords=re.search(r"point\s*\[([^\]]+)\]",body)[1]
+                points=np.fromstring(coords.replace(","," "),sep=" ").reshape(-1,3)
+                indices=re.search(r"coordIndex\s*\[([^\]]+)\]",body)[1]
+                faces=[list(map(int,re.findall(r"\d+",v))) for v in indices.split("-1")]
+            xz=(points@rotation.T+move)[:,[0,2]]
+            pixels=np.rint(origin+1000*xz@rot.T).astype(np.int32)
+            for face in faces:
+                if len(face)>=3:
+                    cv2.fillPoly(grid,[pixels[face]],1)
+
+
 def geometry(world, radius=37, simulation=False, curved_tiles=None):
     text = world.read_text()
     width, height = (int(re.search(key+r" (\d+)", text)[1]) for key in ("width","height"))
@@ -69,6 +104,7 @@ def geometry(world, radius=37, simulation=False, curved_tiles=None):
         box = cv2.boxPoints(((x*1000+60*(width+1), z*1000+60*(height+1)),
                              (w*1000,h*1000),-math.degrees(float(r.split()[-1]))))
         cv2.fillConvexPoly(grid,np.rint(box).astype(np.int32),1)
+    area4_mesh(grid,world,text)
     if simulation:
         return grid,floor,start,heading
     for x,z in holes:

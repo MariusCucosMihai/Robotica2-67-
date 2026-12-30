@@ -9,6 +9,16 @@ class SignAccessTests(unittest.TestCase):
         np.testing.assert_allclose(normal("0 0 1 2.094"),(0,-1),atol=1e-6)
         np.testing.assert_allclose(normal(f"0 1 0 {math.pi/2}"),(-1,0),atol=1e-6)
 
+    def test_room_mesh_changes_clearance(self):
+        from pathlib import Path
+        from audit_route import area4_mesh
+        world=Path(__file__).resolve().parent.parent/"Erebus-27.0.0/game/worlds/world4.wbt"
+        grid=np.zeros((1201,1201),np.uint8)
+        area4_mesh(grid,world,world.read_text())
+        self.assertTrue(grid[415,740])
+        self.assertTrue(grid[260:410,970:1080].any())
+        self.assertFalse(grid[:,:440].any())
+
     def test_sparse_tile_keeps_quadrant(self):
         from tempfile import TemporaryDirectory
         from pathlib import Path
