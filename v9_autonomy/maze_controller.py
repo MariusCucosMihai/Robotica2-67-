@@ -750,7 +750,11 @@ class MazeController:
                 return True
         print("[v9] blocked", dest, reason, self.position, flush=True)
         # Free a wedged wheel before trying to pivot on the contact.
-        if reason == "stall" and not known and math.dist(self.position,origin)>.03:
+        # Only back out when we advanced along the intended crossing.
+        # Lateral drift from sliding against a wall needs the original
+        # measured retreat path, not another blind shift along the wall.
+        advance = sum((x-a)*v for x,a,v in zip(self.position,origin,VECTORS[self.pose.heading]))
+        if reason == "stall" and not known and advance>.03:
             start = self.position
             for _ in range(18):
                 if (self.raw["back"]<.04 or math.dist(self.position,start)>.014

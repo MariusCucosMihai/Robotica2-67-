@@ -43,6 +43,7 @@ class NavigationBudgetTests(unittest.TestCase):
         self.bot.navigator.blocked = set()
         self.bot.raw = dict(front_left=.012,front_right=.3,right_front=.25,
                             right_rear=.25,left_front=.06,left_rear=.06)
+        self.cross = lambda: MazeController.cross(self.bot,(0,1))
         self.observe = lambda: MazeController.observe(self.bot)
         self.choose = lambda: MazeController.choose(self.bot,(0,5))
 
@@ -128,6 +129,33 @@ class NavigationBudgetTests(unittest.TestCase):
         self.assertEqual(self.choose(),"north")
         self.bot.maze.visited.add((0,6))
         self.assertIsNone(self.choose())
+
+    def stalled_crossing(self, position):
+        bot = self.bot
+        bot.position = (0.,0.)
+        bot.angle = 0.
+        bot.points = {}
+        bot.raw.update(front_left=.4,front_right=.4,back=.4)
+        bot.tracks = {}
+        bot.reopened, bot.retried, bot.recheck = set(),set(),set()
+        bot.collecting = False
+        bot.floor.is_hole.return_value = False
+        bot.hardware.time.return_value = 0.
+        def step():
+            bot.hardware.time.return_value += .032
+            bot.position = position
+        bot.tick.side_effect = step
+        self.assertFalse(self.cross())
+        bot.retreat.assert_called_once()
+        return [args.args for args in bot.hardware.set_wheels.call_args_list]
+
+    def test_forward_stall_releases_wheel_before_turning(self):
+        commands = self.stalled_crossing((-.0096,.0486))
+        self.assertIn((-2.,-2.),commands)
+
+    def test_sideways_slip_retraces_only(self):
+        commands = self.stalled_crossing((.0342,.0095))
+        self.assertNotIn((-2.,-2.),commands)
 
     def test_short_return_takes_priority_at_low_charge(self):
         self.bot.energy = 6
