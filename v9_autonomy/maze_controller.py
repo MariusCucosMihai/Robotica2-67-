@@ -148,23 +148,30 @@ class MazeController:
         if (self.finishing or self.charging or self.maze.terrain.get(tile)=="contact" or
                 math.dist(self.position,centre(tile))>.016 or self.floor.is_hole(self.rgb)):
             return
+        # A turn towards a partition often reveals a second sign on
+        # the same wall. Recheck new confirmations before leaving.
+        for _ in range(3):
+            if not self.probe_sign():
+                break
+
+    def probe_sign(self):
         for key,(sign,code) in list(self.reader.signs.items()):
-            if (self.seconds<65 or self.energy<22 or key in self.reported
+            if (self.seconds<45 or self.energy<22 or key in self.reported
                     or key in self.probed):
                 continue
             dx,dy = (a-b for a,b in zip(sign,self.position))
             nx,ny = VECTORS[key[-1]]
-            if dx*nx+dy*ny < .041 or math.hypot(dx,dy)>.071:
+            if dx*nx+dy*ny < .041 or math.hypot(dx,dy)>.074:
                 continue
             self.probed.add(key)
             if math.hypot(dx,dy)<=.057:
                 self.transmit(key,sign,code)
-                continue
+                return True
             hw = self.hardware
             start,heading = self.position,self.angle
             self.turn(math.atan2(dx,dy))
-            for _ in range(25):
-                if (math.dist(self.position,sign)<.055 or math.dist(self.position,start)>.015
+            for _ in range(31):
+                if (math.dist(self.position,sign)<.056 or math.dist(self.position,start)>.018
                         or min(self.raw["front_left"],self.raw["front_right"])<.015
                         or self.floor.is_hole(self.rgb)):
                     break
@@ -173,13 +180,15 @@ class MazeController:
             hw.stop()
             if math.dist(self.position,sign)<.058:
                 self.transmit(key,sign,code)
-            for _ in range(26):
+            for _ in range(32):
                 if math.dist(self.position,start)<.001 or self.raw["back"]<.015:
                     break
                 hw.set_wheels(-1.,-1.)
                 self.tick()
             hw.stop()
             self.turn(heading)
+            return True
+        return False
 
     def report(self, tile):
         candidates = dict(self.reader.signs) if self.collecting else {}
@@ -888,9 +897,16 @@ class MazeController:
                 direction = home[0]
             # Extra centimetre-scale manoeuvres can change the next IR
             # readings at a narrow passage. Keep the first survey intact.
-            # Only use surplus time on an already crossed return edge.
+            # Once the battery supply is known, collect high-value rings
+            # while backtracking before the route takes us out of range.
+            ring_near = any(code in "FPCO" and key not in self.reported
+                            and math.dist(self.position,sign)<.074
+                            for key,(sign,code) in self.reader.signs.items())
             if (self.maze.neighbor(tile,direction) in self.maze.visited
-                    and (self.collecting or (hw.time()>240 and self.energy>50))):
+                    and (self.collecting or (hw.time()>240 and self.energy>50)
+                         or (ring_near and self.energy>55 and self.seconds>150
+                             and "contact" in self.maze.terrain.values()
+                             and len(self.maze.visited)>=15))):
                 self.nearby_reports(tile)
             self.pose.heading_index = DIRECTIONS.index(direction)
             self.turn(self.pose.heading_index*math.pi/2)

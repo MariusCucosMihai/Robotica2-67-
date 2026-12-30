@@ -45,6 +45,16 @@ class RingTests(unittest.TestCase):
                     self.assertFalse(maze.wall_tokens)
             self.assertEqual(maze.wall_tokens.get(key),None if mixed else {"F"})
 
+    def test_projected_offset_bands(self):
+        reader,maze = RingReader(NoneRobot()),MazeMap()
+        y,x = np.indices((64,64))
+        palette = np.array([(0,207,0,255),(0,207,207,255),(32,30,18,255)],np.uint8)
+        for along in (.030,.028,.032,.048,.050,.052):
+            radius = np.hypot((x-31.5)*.0174/58.6-along+.030,(y-31.5)*.0174/58.6-.0032)
+            image = palette[np.where(radius>.025,2,np.where(radius>.020,0,1))]
+            reader.partition_bands(image.tobytes(),(0,along),0,1,((0,0),"east"),maze)
+        self.assertEqual(maze.offset_tokens,{(2,1,"east"):"P"})
+
     def test_codes(self):
         for bands, code in zip(("RKBYG","KBRGG","BYRBR","RYBGG"), "FPCO"):
             self.assertEqual(decode(bands),code)

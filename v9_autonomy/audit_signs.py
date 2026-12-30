@@ -32,8 +32,12 @@ def inspect(folder):
         return ox+x*c+y*s,oz+x*s-y*c
 
     signs = []
-    for kind,pos,label,typ in re.findall(
-            r'(Victim|Fake|CognitiveTarget) \{\s*translation ([^\n]+)\s+rotation [^\n]+\s+name "(.*?)"\s+type "(.*?)"',world.read_text()):
+    defaults={"Victim":"harmed","Fake":"omega","CognitiveTarget":"KRYGB"}
+    for kind,body in re.findall(r'(Victim|Fake|CognitiveTarget) \{([^}]+)\}',world.read_text()):
+        label=re.search(r'name\s+"([^"]+)"',body)[1]
+        pos=re.search(r'translation\s+([^\n]+)',body)[1]
+        explicit=re.search(r'type\s+"([^"]+)"',body)
+        typ=explicit[1] if explicit else defaults[kind]
         x,_,z = map(float,pos.split())
         code = reference_code(kind,typ)
         group = ("InvalidRing" if not code and kind=="CognitiveTarget" else kind)
@@ -48,7 +52,11 @@ def inspect(folder):
             print("REVIEW",name,field,pos,code,item["name"],item["code"])
         item[field]=code
 
+    sent=[]
     for line in (folder/"robot.log").read_text().splitlines():
+        if line.startswith(("[ring] ","[face] ")):
+            _,code,x,z=line.rsplit(" ",3)
+            sent.append((float(x),float(z),code))
         if line.startswith("[vision] "):
             key,code,_ = line[9:].rsplit(" ",2)
             key = ast.literal_eval(key)
@@ -67,10 +75,16 @@ def inspect(folder):
             history = [event for _,event in ast.literal_eval(line[8:])]
         if line.startswith("REPORT "):
             (x,_,z),code = ast.literal_eval(line.split(" ",2)[2].rsplit(" ",1)[0])
+            # A packet is rounded to centimetres. On a shared wall it
+            # can land exactly between a real sign and the opposite decoy.
+            # Verify delivery before resolving the original sub-cm position.
+            px,pz,label=sent[reports]
+            if (round(px*100),round(pz*100),label)!=(round(x*100),round(z*100),code):
+                raise ValueError(f"{name} packet {reports} does not match transmission")
             reports += 1
-            match((x,z),code,"reported")
+            match((px,pz),code,"reported",.004)
     bonuses = sum("Type Correct Bonus" in e for e in history)
-    if bonuses!=reports or sum(bool(t["reported"]) for t in signs)!=reports:
+    if len(sent)!=reports or bonuses!=reports or sum(bool(t["reported"]) for t in signs)!=reports:
         print("REVIEW",name,reports,"packets",bonuses,"type bonuses")
     matrix=json.loads((folder/"game/controllers/robot0Controller/submitted_map.json").read_text())
     cells=[(r,k) for r,row in enumerate(matrix) for k,v in enumerate(row) if v=="5"]

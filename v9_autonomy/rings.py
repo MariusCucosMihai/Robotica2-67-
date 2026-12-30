@@ -108,6 +108,7 @@ class RingReader:
         self.votes = {}
         self.face_votes = {}
         self.yellow_views = {}
+        self.projected = {}
         self.turn_hits = set()
         self.previous = None
         self.signs = {}
@@ -127,7 +128,7 @@ class RingReader:
         self.previous = angle
         # Both cameras stay warm through intermediate headings, including
         # the middle of a U-turn when neither side IR sees the next sign.
-        ready = turning or (abs(along)<.056 and abs(lateral)<.021)
+        ready = turning or abs(along)<.059
         # Do not keep rendering identical images during radio waits,
         # charging or long stops. A turn always wakes both cameras.
         if turning or self.rest_pose is None or math.dist(position,self.rest_pose)>.002:
@@ -166,6 +167,7 @@ class RingReader:
             code = None
             expected = .293/max(.010,depth)
             self.sample_bands(image,position,angle,side,key,maze)
+            self.partition_bands(image,position,angle,side,key,maze)
             result = arcs(image)
             if result is None and np.count_nonzero(pixels[:,:,0]<12)>200:
                 result = arcs(image,expected)
@@ -276,6 +278,64 @@ class RingReader:
             else:
                 maze.wall_tokens[cell].add("F")
             print("[vision]",cell,"F","multi",flush=True)
+
+    def partition_bands(self, image, position, angle, side, key, maze):
+        """Combine narrow samples from the middle of projected 5 mm bands."""
+        nx,ny = VECTORS[key[1]]
+        ray = angle+side*math.pi/2
+        sn,cs = math.sin(ray),math.cos(ray)
+        dot = sn*nx+cs*ny
+        if dot<.91:
+            return
+        distance = position[0]*nx+position[1]*ny
+        normal = round((distance+.061)/.06)*.06-.0056
+        gap = normal-distance
+        if not .048<gap<.080:
+            return
+        pix = np.frombuffer(image,np.uint8).reshape(64,64,4)
+        b,g,r,_ = cv2.split(pix)
+        if cv2.countNonZero(cv2.inRange(pix,(0,0,0,0),(12,12,12,255)))>3800:
+            return
+        labels = np.select([(np.maximum(np.maximum(r,b),g)<12), (r>80)&(g<12)&(b<12),
+                            (r>80)&(g>80)&(b<12), (g>80)&(r<12)&(b<12),
+                            (b>80)&(r<12)&(g<12)],range(5),-1)
+        if (labels>0).sum()<380:
+            return
+        u = (np.arange(64)-31.5)/58.6
+        dx,dy = sn+u*cs,cs-u*sn
+        z = (gap-.037*dot)/(dx*nx+dy*ny)
+        along = (position[0]+.037*sn+z*dx)*ny-(position[1]+.037*cs+z*dy)*nx
+        height = u[:,None]*z-.0032
+        for offset in (-1,1):
+            t = (key[0][0]*ny-key[0][1]*nx)*.12+offset*.03
+            sign = normal*nx+t*ny,normal*ny-t*nx
+            cell = round(sign[0]/.03),round(sign[1]/.03),key[1]
+            if cell in self.signs or min(abs(along-t))>.022:
+                continue
+            rad = np.hypot(along-t,height)
+            counts = self.projected.setdefault(cell,[Counter() for _ in range(5)])
+            samples = []
+            for i in range(5):
+                values = labels[abs(rad-(4.5-i)*.005)<.0008]
+                if len(values)<28:
+                    continue
+                votes = np.bincount(values+1,minlength=6)
+                winner = votes.argmax()
+                if not winner or votes[winner]<len(values)*.96:
+                    continue
+                samples.append((i,PALETTE[winner-1]))
+            if len(samples)<2:
+                continue
+            for i,label in samples:
+                counts[i][label]+=1
+            if any(len(v)!=1 or sum(v.values())<3 for v in counts):
+                continue
+            bands = "".join(next(iter(v)) for v in counts)
+            code = decode(bands)
+            if code and len(set(bands))>=2:
+                self.signs[cell] = (sign,code)
+                maze.offset_tokens[cell] = code
+                print("[vision]",cell,code,"projected",flush=True)
 
     def vote(self, key, bands):
         counts = self.votes.setdefault(key,[Counter() for _ in range(5)])
