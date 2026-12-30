@@ -1,1 +1,1 @@
-1,0,1,0,0,0,,0,,,1,0
+1,0,1,0,0,0,uri:,1,C%3A%5CUsers%5CMarius%5CDesktop%5Crobocup%5CRobotica2-67-%5Cv9_autonomy%5Crobot0Controller.py,,1,0
