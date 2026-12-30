@@ -44,21 +44,29 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--baseline", nargs="+", required=True, type=Path)
     parser.add_argument("--current", nargs="+", required=True, type=Path)
+    parser.add_argument("--repeat", action="append", type=Path, default=[],
+                        help="Include an additional set of matches, preserving the original results")
     args = parser.parse_args()
     base = collect(args.baseline)
     current = collect(args.current, True)
+    batches = [("after", current)]
+    batches.extend((folder.name, collect([folder], True)) for folder in args.repeat)
     failed = False
     writer = csv.writer(sys.stdout, lineterminator="\n")
     fields = [key for key in next(iter(current.values())) if key != "missed"]
     writer.writerow(["world","run",*fields,"lost_tiles","new_tiles","regressions"])
     for name in WORLDS + EXTRA_WORLDS:
-        changes = list(regressions(base[name], current[name]))
-        failed |= bool(changes)
         old = set(base[name]["missed"])
-        new = set(current[name]["missed"])
         writer.writerow([name,"before",*(base[name][k] for k in fields),"","",""])
-        writer.writerow([name,"after",*(current[name][k] for k in fields),
-                         sorted(new-old),sorted(old-new)," ".join(changes)])
+        for label, results in batches:
+            if name not in results and results is not current:
+                continue
+            result = results[name]
+            changes = list(regressions(base[name], result))
+            failed |= bool(changes)
+            new = set(result["missed"])
+            writer.writerow([name,label,*(result[k] for k in fields),
+                             sorted(new-old),sorted(old-new)," ".join(changes)])
     return int(failed)
 
 

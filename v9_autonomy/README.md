@@ -16,7 +16,33 @@ The build also installs the bundle in ../Erebus-27.0.0/game/controllers/robot0Co
 
 The offline audit rasterizes walls, half walls, curved quadrants, rotated obstacles and holes at 1 mm and finds the connected region available to a 37 mm radius robot. A tile counts if that region enters at least 5 mm into it. Supervisor positions sampled every 0.2 s use the same margin. This estimates geometric access, including edge visits, and cannot guarantee wheel clearance, turning space or access to the tile centre. A black hole or a disconnected region is excluded. Map correctness is the supervisor's separate evaluation, which also covers features and wall details.
 
-## Area 4 and battery tests
+## Offset crossings and stall recovery
+
+Controller dea8cf6 was tested in the actual Erebus 27 supervisor across all 13 public worlds. The comparison uses the preceding 13-map run (8015dd5). The first pass scored 4054.05 against 4006.79 but lost points on world1 and world4 during slow simulation. The table uses the last sequential repeats for world1, world4, NewPassages and D2R2 and first-pass results elsewhere. That combination totals 4092.54 points and 391 estimated tile entries against 384 previously, with 30 rings, 31 faces, no recorded misidentifications and zero relocations. All submitted their map and exited successfully. Seven returned home.
+
+| World | Tiles before -> after / estimated | Checkpoints | Points before -> after | Battery left | Correct map | Home |
+| --- | --- | --- | --- | --- | --- | --- |
+| 2027_d1r1 | 26 -> 26 / 26 | 2/2 | 650.05 -> 650.05 | 98.80% | 95.74% | Yes |
+| 2027_d1r2 | 25 -> 25 / 25 | 2/2 | 747.71 -> 747.71 | 74.97% | 78.51% | Yes |
+| 2027_d2r1 | 29 -> 29 / 29 | 2/2 | 273.64 -> 351.97 | 98.39% | 73.52% | Yes |
+| 2027_d2r2 | 20 -> 22 / 22 | 1/1 | 469.90 -> 475.45 | 82.79% | 50.69% | Yes |
+| NewPassages | 45 -> 47 / 63 | 0/0 | 0.00 -> 0.00 | 3.22% | 41.29% | No |
+| mapping_example_1 | 14 -> 14 / 14 | 2/2 | 507.52 -> 507.52 | 49.09% | 95.5% | Yes |
+| mapping_example_1_cyan_tiles | 14 -> 14 / 14 | 2/2 | 508.38 -> 508.38 | 70.23% | 95.8% | Yes |
+| mapping_example_2 | 16 -> 16 / 20 | 1/1 | 87.37 -> 87.37 | 6.60% | 62.29% | No |
+| mapping_example_3 | 22 -> 22 / 22 | 2/2 | 232.56 -> 232.56 | 29.21% | 48.39% | Yes |
+| world1 | 45 -> 45 / 63 | 1/1 | 65.28 -> 65.28 | 2.91% | 72.1% | No |
+| world2 | 35 -> 35 / 51 | 1/3 | 212.17 -> 212.17 | 3.68% | 70.42% | No |
+| world3 | 46 -> 47 / 76 | 2/4 | 187.39 -> 189.26 | 3.02% | 76.38% | No |
+| world4 | 47 -> 49 / 96 | 2/4 | 64.82 -> 64.82 | 4.40% | 51.72% | No |
+
+D2R2 opened a passage from a position 23 mm off centre and checked its side beams again after advancing. Two full-length runs scored 475.45. A slower concurrent run reached 22 tiles but exited early at 291.616 simulated seconds with 251.99 points. NewPassages released a wheel before pivoting twice in separate matches. It traded (7,4) for (0,4), (1,4) and (1,5), and earned no points. A concurrent run ended before the jam at just seven tiles.
+
+World4 favours the wider side opening and used less charge while reaching two more tiles. World3 spent an extra 1.20 percentage points of charge to travel one more tile. The first runs of world4 and world1 scored 58.57 and 33.04. A slow standalone world4 repeat scored 20.00 before a subsequent standalone match recovered the baseline. Abrupt simulation slowdowns can make the time estimate trigger an early exit even when plenty of battery remains. Run one Webots instance at a time for validation.
+
+[All recorded outcomes for this build](crossing_results.csv) include slow runs. The comparison script accepts repeated `--repeat <folder>` options, checks the uploaded controller on each run and flags every regression even if a later attempt recovers. The full log archive is crossing_runs.zip.
+
+## Earlier Area 4 and battery tests
 
 Controller 8015dd5 ran on the 13 bundled public worlds in Webots with the Erebus 27 supervisor. The hidden .Tests world is a diagnostic fixture. These are practice layouts. Baselines use earlier runs of the preceding controller and the same revised geometry audit. World4's custom mesh is included, changing the access estimate from 99 to 96. See [the comparison](energy_results.csv) for the actual tile differences, simulated seconds, checkpoints, rings and faces. Run `python compare_runs.py --baseline <old folders> --current <new folders>` to verify all 13 uploads and flag lower totals. The check returns a failure for the first D2R2 run below.
 
